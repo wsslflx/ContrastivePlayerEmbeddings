@@ -39,3 +39,14 @@ def test_env_override(monkeypatch) -> None:
 
 def test_repo_default_config_loads() -> None:
     load_config("configs/default.yaml")
+
+
+def test_env_overrides_yaml(tmp_path, monkeypatch) -> None:
+    p = tmp_path / "cfg.yaml"
+    p.write_text("run_name: from-yaml\ntrain:\n  lr: 0.1\n  seed: 7\n")
+    monkeypatch.setenv("WPE_RUN_NAME", "from-env")
+    monkeypatch.setenv("WPE_TRAIN__LR", "0.5")
+    cfg = load_config(p)
+    assert cfg.run_name == "from-env"
+    assert cfg.train.lr == 0.5
+    assert cfg.train.seed == 7  # untouched YAML value in the same section survives

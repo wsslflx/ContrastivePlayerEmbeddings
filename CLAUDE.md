@@ -11,13 +11,16 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
 - `make setup` – `uv sync` + install git hooks
 - `make check` – ruff check, ruff format --check, ty check (same as CI)
 - `make test` – `uv run pytest -m "not gpu and not slow"` (CI subset; also runs on pre-push)
-- `make data` – `wpe prepare`: download StatsBomb JSON (cached, gzipped) + build Parquet
+- `make data` – `wpe prepare`: download StatsBomb JSON (cached, gzipped) + Parquet + features
+- `make features` / `make baseline` – rebuild splits/tokens/metadata; fit + evaluate the
+  stats baseline
 - `make train` / `make profile` – `wpe train|profile --config configs/default.yaml`
 
 ## Conventions
 - **Config**: every hyperparameter/path lives in `src/women_player_embedding/config.py`
-  (pydantic, `extra="forbid"`, `frozen=True`). Load via `load_config(yaml)`; env overrides
-  use `WPE_SECTION__KEY`. No loose dicts or new argparse flags; add a config field instead.
+  (pydantic, `extra="forbid"`, `frozen=True`). Load via `load_config(yaml)`; env vars
+  `WPE_SECTION__KEY` take priority over the YAML (e.g. `WPE_RUN_NAME=x`). No loose dicts or
+  new argparse flags; add a config field instead.
 - **Tensors**: annotate tensor args/returns with jaxtyping shapes, reusing the dim names in
   `model.py` (`batch seq feat embed model`). Single-dim strings need a leading space
   (`Int[Tensor, " seq"]`) to keep ruff F821 quiet. Runtime checks are on in tests
@@ -29,5 +32,9 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
   never commit raw/processed data or publish it. Splits are by match and stored by id.
 - **Stable ids**: `player_id` is StatsBomb's player id; keep it as the join key for exports.
 - **Secrets**: never commit `.env`, W&B keys or credentials.
+- **Evaluation**: every embedding method goes through `evaluate.evaluate_embeddings` (gallery =
+  train-split profiles ≥ 450 min; queries = val/test player-matches and pooled windows). Report
+  teammates-only re-ID next to global re-ID; it is the metric team identity can't inflate.
+- **Splits** are chronological per league (`features/splits.parquet`); never re-split randomly.
 - Tests: mark network/long tests `slow`, GPU tests `gpu`.
 - Attribution: any published plot/README must credit StatsBomb **with their logo** (licence §1.4).

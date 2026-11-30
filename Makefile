@@ -1,4 +1,4 @@
-.PHONY: setup check test test-all data train profile
+.PHONY: setup check test test-all data features baseline baseline-ablations train profile
 
 CONFIG ?= configs/default.yaml
 
@@ -19,6 +19,16 @@ test-all:
 
 data:
 	uv run wpe prepare --config $(CONFIG)
+
+features:
+	uv run wpe features --config $(CONFIG)
+
+baseline:
+	uv run wpe baseline --config $(CONFIG)
+
+baseline-ablations:
+	WPE_RUN_NAME=bl-per90 WPE_BASELINE__VOLUME_MODE=per90 uv run wpe baseline --config $(CONFIG)
+	WPE_RUN_NAME=bl-sideagn WPE_BASELINE__SIDE_AGNOSTIC=true uv run wpe baseline --config $(CONFIG)
 
 train:
 	uv run wpe train --config $(CONFIG)

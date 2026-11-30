@@ -1,7 +1,8 @@
 """Typed, frozen configuration. Every hyperparameter and path lives here.
 
-Load order (highest priority first): YAML file passed to `load_config` > env vars
-(`WPE_` prefix, nested with `__`, e.g. `WPE_TRAIN__LR=1e-3`) > defaults below.
+Priority (highest first): env vars (`WPE_` prefix, nested with `__`, e.g.
+`WPE_TRAIN__LR=1e-3`) > YAML file passed to `load_config` > defaults below. Env wins so a
+single value can be overridden for one run without editing the YAML.
 """
 
 from __future__ import annotations
@@ -10,8 +11,8 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 
 class _Frozen(BaseModel):
@@ -48,6 +49,56 @@ class DataConfig(_Frozen):
     @property
     def processed_dir(self) -> Path:
         return self.data_dir / "processed"
+
+    @property
+    def features_dir(self) -> Path:
+        """Derived artefacts: splits, token arrays, vocabularies, player metadata."""
+        return self.processed_dir / "features"
+
+
+class FeatureConfig(_Frozen):
+    # Chronological split per league: first `train_frac` of matches train, next `val_frac`
+    # val, rest test.
+    train_frac: float = Field(default=0.70, gt=0, lt=1)
+    val_frac: float = Field(default=0.15, gt=0, lt=1)
+    # A player-match becomes a training/query sample only above these thresholds.
+    min_sample_minutes: float = Field(default=30.0, ge=0)
+    min_sample_events: int = Field(default=20, ge=1)
+    # Sequences longer than this are cropped (at load time; tokens are stored in full).
+    max_len: int = Field(default=320, ge=1)
+    # Preferred foot: share of left-foot open-play passes among left+right.
+    foot_min_passes: int = Field(default=50, ge=1)
+    foot_left_threshold: float = Field(default=0.55, gt=0, lt=1)
+    foot_right_threshold: float = Field(default=0.35, gt=0, lt=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> FeatureConfig:
+        if self.train_frac + self.val_frac >= 1:
+            raise ValueError("train_frac + val_frac must be < 1 (test gets the rest)")
+        if self.foot_right_threshold >= self.foot_left_threshold:
+            raise ValueError("foot_right_threshold must be below foot_left_threshold")
+        return self
+
+
+class BaselineConfig(_Frozen):
+    # "shares": style ratios + possession-adjusted volumes; "per90": raw per-90 volumes.
+    volume_mode: Literal["shares", "per90"] = "shares"
+    # Fold y onto distance from the pitch's long axis, so left/right mirror images match.
+    side_agnostic: bool = False
+    # Heatmap grid over the 120 x 80 pitch (x bins, y bins).
+    grid_x: int = Field(default=6, ge=1)
+    grid_y: int = Field(default=4, ge=1)
+    # Pseudo-count shrinkage of ratios towards the global mean (tames tiny denominators).
+    shrinkage: float = Field(default=5.0, ge=0)
+    pca_dim: int = Field(default=32, ge=1)
+
+
+class EvalConfig(_Frozen):
+    # Gallery = one profile per player from train matches with at least this many minutes.
+    min_gallery_minutes: float = Field(default=450.0, ge=0)
+    ks: tuple[int, ...] = (1, 5, 10)
+    n_neighbors: int = Field(default=10, ge=1)
+    probe_folds: int = Field(default=5, ge=2)
 
 
 class ModelConfig(_Frozen):
@@ -108,8 +159,23 @@ class Config(BaseSettings):
         env_nested_delimiter="__",
     )
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        # Env before init (= YAML values), so `WPE_*` overrides the config file.
+        return env_settings, init_settings, dotenv_settings, file_secret_settings
+
     run_name: str = "dev"
     data: DataConfig = DataConfig()
+    features: FeatureConfig = FeatureConfig()
+    baseline: BaselineConfig = BaselineConfig()
+    eval: EvalConfig = EvalConfig()
     model: ModelConfig = ModelConfig()
     train: TrainConfig = TrainConfig()
     wandb: WandbConfig = WandbConfig()

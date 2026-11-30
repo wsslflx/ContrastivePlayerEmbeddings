@@ -1,4 +1,7 @@
-"""Command line entry point: `wpe {download,build,prepare,train,profile} [--config X.yaml]`.
+"""Command line entry point: `wpe <command> [--config X.yaml]`.
+
+Commands: download, build (Parquet), features (splits/tokens/metadata), prepare (all three),
+baseline (fit + evaluate the stats baseline), train, profile.
 
 All settings come from the YAML config (+ `WPE_*` env overrides); the CLI only picks the
 command and the config file. Set `WPE_TYPECHECK=1` to enable runtime jaxtyping/beartype
@@ -15,7 +18,7 @@ from pathlib import Path
 from women_player_embedding.config import load_config
 from women_player_embedding.utils import setup_logging
 
-COMMANDS = ("download", "build", "prepare", "train", "profile")
+COMMANDS = ("download", "build", "prepare", "features", "baseline", "train", "profile")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -43,6 +46,14 @@ def main(argv: list[str] | None = None) -> None:
         from women_player_embedding.data import build_parquet
 
         build_parquet(cfg.data)
+    if args.command in ("features", "prepare"):
+        from women_player_embedding.features import build_features
+
+        build_features(cfg)
+    if args.command == "baseline":
+        from women_player_embedding.baseline import run_baseline
+
+        run_baseline(cfg)
     if args.command == "train":
         from women_player_embedding.train import train
 
