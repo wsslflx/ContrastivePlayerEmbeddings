@@ -1,7 +1,11 @@
 """Command line entry point: `wpe <command> [--config X.yaml]`.
 
 Commands: download, build (Parquet), features (splits/tokens/metadata), prepare (all three),
-baseline (fit + evaluate the stats baseline), train, profile.
+baseline (fit + evaluate the stats baseline), train, evaluate (best checkpoint of
+`run_name` on val + test), report (table over all runs in the output dir),
+viz (interactive HTML map of the embedding spaces for `run_name`), profile.
+
+Secrets such as WANDB_API_KEY are read from `.env` (see `.env.example`).
 
 All settings come from the YAML config (+ `WPE_*` env overrides); the CLI only picks the
 command and the config file. Set `WPE_TYPECHECK=1` to enable runtime jaxtyping/beartype
@@ -18,7 +22,18 @@ from pathlib import Path
 from women_player_embedding.config import load_config
 from women_player_embedding.utils import setup_logging
 
-COMMANDS = ("download", "build", "prepare", "features", "baseline", "train", "profile")
+COMMANDS = (
+    "download",
+    "build",
+    "prepare",
+    "features",
+    "baseline",
+    "train",
+    "evaluate",
+    "report",
+    "viz",
+    "profile",
+)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -27,6 +42,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
     args = parser.parse_args(argv)
 
+    from dotenv import load_dotenv
+
+    load_dotenv(override=False)  # .env -> os.environ (WANDB_API_KEY, WPE_* overrides)
+    for key in [k for k, v in os.environ.items() if k.startswith("WANDB_") and not v.strip()]:
+        del os.environ[key]  # unfilled placeholders in .env mean "not set"
     setup_logging()
     cfg = load_config(args.config if args.config.exists() else None)
     if not args.config.exists():
@@ -58,6 +78,18 @@ def main(argv: list[str] | None = None) -> None:
         from women_player_embedding.train import train
 
         train(cfg)
+    if args.command == "evaluate":
+        from women_player_embedding.train import evaluate_run
+
+        evaluate_run(cfg)
+    if args.command == "report":
+        from women_player_embedding.report import print_report
+
+        print_report(cfg.train.output_dir)
+    if args.command == "viz":
+        from women_player_embedding.viz import build_viz
+
+        build_viz(cfg)
     if args.command == "profile":
         from women_player_embedding.profile import run_profile
 

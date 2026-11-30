@@ -13,15 +13,16 @@ import torch
 from torch.profiler import ProfilerActivity, record_function, schedule, tensorboard_trace_handler
 
 from women_player_embedding.config import Config
-from women_player_embedding.model import info_nce
+from women_player_embedding.dataset import TokenStore
+from women_player_embedding.model import supcon_loss
 from women_player_embedding.train import build_components
 
 log = logging.getLogger(__name__)
 
 
-def run_profile(cfg: Config) -> torch.profiler.profile:
+def run_profile(cfg: Config, store: TokenStore | None = None) -> torch.profiler.profile:
     pc = cfg.profile
-    c = build_components(cfg)
+    c = build_components(cfg, store)
     acc = c.accelerator
     activities = [ProfilerActivity.CPU]
     if torch.cuda.is_available():
@@ -40,9 +41,11 @@ def run_profile(cfg: Config) -> torch.profiler.profile:
         with_stack=False,
     ) as prof:
         for _ in range(n_steps):
-            (ta, ca, ma), (tb, cb, mb) = next(batches)
+            with record_function("data"):
+                b = next(batches).to(acc.device)
             with record_function("forward"):
-                loss = info_nce(c.model(ta, ca, ma), c.model(tb, cb, mb), cfg.train.temperature)
+                _, z = c.model(b.cat, b.cont, b.mask)
+                loss = supcon_loss(z, b.labels, cfg.train.temperature)
             with record_function("backward"):
                 acc.backward(loss)
             with record_function("optimizer"):

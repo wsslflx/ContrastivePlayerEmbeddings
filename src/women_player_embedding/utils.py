@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import torch
@@ -47,3 +49,33 @@ def git_info(repo: Path | None = None) -> dict[str, str | bool | None]:
     except (subprocess.CalledProcessError, FileNotFoundError):
         return {"commit": None, "dirty": None}
     return {"commit": commit, "dirty": bool(status.strip())}
+
+
+def _wandb_logged_in() -> bool:
+    netrc = Path.home() / ".netrc"
+    try:
+        return "api.wandb.ai" in netrc.read_text()
+    except OSError:
+        return False
+
+
+WandbMode = Literal["online", "offline", "disabled"]
+
+
+def resolve_wandb_mode(configured: str | None) -> WandbMode:
+    """Config value > WANDB_MODE env > "online"; online without credentials -> offline.
+
+    Credentials come from WANDB_API_KEY (e.g. in `.env`) or a prior `wandb login`. Falling
+    back avoids wandb's interactive login prompt blocking a run.
+    """
+    raw = configured or os.environ.get("WANDB_MODE") or "online"
+    if raw not in ("online", "offline", "disabled"):
+        raise ValueError(f"Unsupported W&B mode {raw!r}")
+    mode: WandbMode = raw
+    if mode == "online" and not os.environ.get("WANDB_API_KEY") and not _wandb_logged_in():
+        logging.getLogger(__name__).warning(
+            "W&B mode is online but WANDB_API_KEY is empty (.env) and no `wandb login` found; "
+            "logging offline instead (sync later with `wandb sync wandb/`)."
+        )
+        return "offline"
+    return mode

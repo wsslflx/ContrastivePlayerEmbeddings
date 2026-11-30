@@ -26,7 +26,7 @@ from women_player_embedding.evaluate import (
     main_team,
     summary_table,
 )
-from women_player_embedding.utils import git_info
+from women_player_embedding.utils import git_info, resolve_wandb_mode
 
 log = logging.getLogger(__name__)
 
@@ -319,26 +319,37 @@ def pool(counts: pd.DataFrame, by: list[str]) -> pd.DataFrame:
 # --------------------------------------------------------------------------------------
 
 
-def run_baseline(cfg: Config) -> dict[str, float]:
-    """Fit the baseline on train-split player profiles and evaluate on val and test."""
+def load_counts(cfg: Config) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Per player-match count table (+ split, is_sample) and the player metadata."""
     fdir = cfg.data.features_dir
     e = pd.read_parquet(fdir / "events_clean.parquet")
     pm = pd.read_parquet(cfg.data.processed_dir / "player_matches.parquet")
     splits = pd.read_parquet(fdir / "splits.parquet")
     tokens = pd.read_parquet(fdir / "token_index.parquet", columns=[*KEY, "is_sample"])
     meta = pd.read_parquet(fdir / "player_metadata.parquet")
-
     counts = count_table(e, pm, cfg.baseline)
     counts = counts.merge(splits[["match_id", "split"]], on="match_id").merge(
         tokens, on=KEY, how="left"
     )
     counts["is_sample"] = counts["is_sample"].fillna(False).astype(bool)
+    return counts, meta
 
+
+def fit_baseline(
+    cfg: Config, counts: pd.DataFrame, meta: pd.DataFrame
+) -> tuple[BaselineEmbedder, pd.DataFrame, pd.DataFrame]:
+    """Fit on train-split profiles of gallery players. Returns embedder, gallery meta/counts."""
     gallery_meta = gallery_players(counts, meta, cfg.eval.min_gallery_minutes)
     train = counts[counts["split"] == "train"]
     g_counts = pool(train[train["player_id"].isin(gallery_meta["player_id"])], ["player_id"])
     g_counts = g_counts.set_index("player_id").loc[gallery_meta["player_id"]].reset_index()
-    embedder = BaselineEmbedder(cfg.baseline).fit(g_counts)
+    return BaselineEmbedder(cfg.baseline).fit(g_counts), gallery_meta, g_counts
+
+
+def run_baseline(cfg: Config) -> dict[str, float]:
+    """Fit the baseline on train-split player profiles and evaluate on val and test."""
+    counts, meta = load_counts(cfg)
+    embedder, gallery_meta, g_counts = fit_baseline(cfg, counts, meta)
     gallery = EmbeddingTable(gallery_meta, embedder.transform(g_counts))
     log.info(
         "baseline %s: %d features -> %d dims, gallery %d players",
@@ -392,7 +403,7 @@ def _log_wandb(cfg: Config, metrics: dict[str, float]) -> None:
         project=cfg.wandb.project,
         entity=cfg.wandb.entity,
         name=f"{cfg.run_name}-baseline",
-        mode=cfg.wandb.mode,
+        mode=resolve_wandb_mode(cfg.wandb.mode),
         job_type="baseline",
         tags=[*cfg.wandb.tags, "baseline"],
         config={**cfg.model_dump(mode="json"), "git": git_info()},

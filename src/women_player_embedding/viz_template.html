@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Player Style Space</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/3.0.1/plotly.min.js"></script>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7;
+  --surface-1: #fcfcfb;
+  --text-primary: #0b0b0b;
+  --text-secondary: #52514e;
+  --text-muted: #898781;
+  --gridline: #e1e0d9;
+  --border: rgba(11, 11, 11, 0.10);
+  --mute-mark: #c3c2b7;
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --accent-wash: rgba(42, 120, 214, 0.10);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface-1: #1a1a19;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted: #898781;
+    --gridline: #2c2c2a;
+    --border: rgba(255, 255, 255, 0.10);
+    --mute-mark: #4a4a46;
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --accent-wash: rgba(57, 135, 229, 0.16);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d;
+  --surface-1: #1a1a19;
+  --text-primary: #f0efec;
+  --text-secondary: #c3c2b7;
+  --text-muted: #898781;
+  --gridline: #2c2c2a;
+  --border: rgba(255, 255, 255, 0.10);
+  --mute-mark: #4a4a46;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --accent-wash: rgba(57, 135, 229, 0.16);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.wrap { max-width: 1400px; margin: 0 auto; padding: 20px 16px 32px; }
+header h1 { font-size: 20px; margin: 0 0 4px; font-weight: 650; }
+header p { margin: 0; color: var(--text-secondary); }
+.controls {
+  display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end;
+  margin: 18px 0 12px;
+}
+.control { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.control > span { font-size: 12px; color: var(--text-muted); }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button {
+  font: inherit; border: 0; background: var(--surface-1); color: var(--text-secondary);
+  padding: 6px 12px; cursor: pointer; border-right: 1px solid var(--border);
+}
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"] { background: var(--accent-wash); color: var(--text-primary); font-weight: 600; }
+select, input[type="search"] {
+  font: inherit; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; min-width: 0;
+}
+input[type="search"] { width: 260px; max-width: 100%; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; }
+.card {
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; min-width: 0;
+}
+#plot { height: 680px; }
+.note { font-size: 12px; color: var(--text-muted); padding: 8px 14px 12px; }
+.panel { padding: 14px 16px; }
+.panel h2 { font-size: 16px; margin: 0 0 2px; }
+.panel .sub { color: var(--text-secondary); margin: 0 0 12px; }
+.panel .empty { color: var(--text-muted); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font-weight: 500; color: var(--text-muted); padding: 4px 6px; border-bottom: 1px solid var(--gridline); }
+td { padding: 6px; border-bottom: 1px solid var(--gridline); vertical-align: top; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: var(--accent-wash); }
+td .meta { color: var(--text-muted); font-size: 12px; }
+.overlap { margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+footer { margin-top: 16px; font-size: 12px; color: var(--text-muted); }
+@media (max-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  #plot { height: 480px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Player style space</h1>
+    <p id="subtitle"></p>
+  </header>
+
+  <div class="controls">
+    <div class="control"><span>Embedding</span><div class="seg" id="space-seg"></div></div>
+    <div class="control"><span>Projection</span><div class="seg" id="view-seg"></div></div>
+    <label class="control"><span>Colour by</span>
+      <select id="colour">
+        <option value="line">Line (defence / midfield / attack)</option>
+        <option value="foot">Preferred foot</option>
+        <option value="pos">Highlight a position group</option>
+        <option value="league">Highlight a league</option>
+        <option value="team">Highlight a team</option>
+      </select>
+    </label>
+    <label class="control" id="hl-wrap" hidden><span>Highlight</span><select id="highlight"></select></label>
+    <label class="control"><span>Find a player</span>
+      <input type="search" id="search" list="names" placeholder="Type a name…" autocomplete="off">
+      <datalist id="names"></datalist>
+    </label>
+  </div>
+
+  <div class="layout">
+    <div class="card">
+      <div id="plot"></div>
+      <div class="note" id="note"></div>
+    </div>
+    <aside class="card panel" id="panel" aria-live="polite"></aside>
+  </div>
+
+  <footer>
+    Data: StatsBomb Open Data (women's leagues release). Local analysis file; the StatsBomb
+    licence forbids redistributing the data, and published analysis must carry the StatsBomb logo.
+  </footer>
+</div>
+
+<script>
+const DATA = /*__DATA__*/null;
+const P = DATA.players;
+const LINE = { GK: "Goalkeeper", CB: "Defence", FB: "Defence", DM: "Midfield", CM: "Midfield",
+               AM: "Midfield", W: "Attack", CF: "Attack" };
+const POS_NAMES = { GK: "Goalkeepers", CB: "Centre-backs", FB: "Full-/wing-backs", DM: "Defensive mids",
+                    CM: "Central mids", AM: "Attacking mids", W: "Wingers / wide mids", CF: "Centre-forwards" };
+const VIEWS = [
+  { key: "umap2", label: "UMAP 2D" },
+  { key: "pca2", label: "PCA 2D" },
+  { key: "pca3", label: "PCA 3D" },
+];
+const nameIndex = new Map(P.map((p, i) => [`${p.name} (${p.team})`, i]));
+const state = { space: DATA.spaces[0].key, view: "umap2", colour: "line", highlight: null, selected: null };
+
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const space = () => DATA.spaces.find((s) => s.key === state.space);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+document.getElementById("subtitle").textContent =
+  `${P.length} players with ≥ ${DATA.min_minutes} minutes across WSL, Serie A, Frauen-Bundesliga, ` +
+  `Liga F (2023/24) and NWSL (2023). Generated ${DATA.generated}.`;
+
+function segmented(el, items, key) {
+  el.innerHTML = "";
+  for (const it of items) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = it.label;
+    b.setAttribute("aria-pressed", String(state[key] === it.key));
+    b.onclick = () => { state[key] = it.key; segmented(el, items, key); writeHash(); render(); };
+    el.appendChild(b);
+  }
+}
+segmented(document.getElementById("space-seg"), DATA.spaces, "space");
+segmented(document.getElementById("view-seg"), VIEWS, "view");
+
+const datalist = document.getElementById("names");
+for (const key of [...nameIndex.keys()].sort()) {
+  const o = document.createElement("option");
+  o.value = key;
+  datalist.appendChild(o);
+}
+document.getElementById("search").addEventListener("change", (e) => {
+  const i = nameIndex.get(e.target.value);
+  if (i !== undefined) select(i);
+});
+
+const colourSel = document.getElementById("colour");
+const hlSel = document.getElementById("highlight");
+const hlWrap = document.getElementById("hl-wrap");
+function highlightOptions(mode) {
+  if (mode === "pos") return Object.keys(POS_NAMES).map((k) => [k, POS_NAMES[k]]);
+  const field = mode === "league" ? "league" : "team";
+  return [...new Set(P.map((p) => p[field]))].sort().map((v) => [v, v]);
+}
+colourSel.onchange = () => {
+  state.colour = colourSel.value;
+  const hl = ["pos", "league", "team"].includes(state.colour);
+  hlWrap.hidden = !hl;
+  if (hl) {
+    hlSel.innerHTML = highlightOptions(state.colour)
+      .map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+    state.highlight = hlSel.value;
+  }
+  render();
+};
+hlSel.onchange = () => { state.highlight = hlSel.value; render(); };
+
+// Max three hues on a scatter (all-pairs CVD rule); everything else is muted grey.
+function groups() {
+  const s1 = css("--series-1"), s2 = css("--series-2"), s3 = css("--series-3"), mute = css("--mute-mark");
+  const by = (fn) => { const m = new Map(); P.forEach((p, i) => { const k = fn(p); if (!m.has(k)) m.set(k, []); m.get(k).push(i); }); return m; };
+  if (state.colour === "line") {
+    const m = by((p) => LINE[p.pos] || "Goalkeeper");
+    return [["Goalkeeper", mute], ["Defence", s1], ["Midfield", s2], ["Attack", s3]]
+      .filter(([k]) => m.has(k)).map(([k, c]) => ({ name: k, color: c, idx: m.get(k), muted: c === mute }));
+  }
+  if (state.colour === "foot") {
+    const m = by((p) => p.foot);
+    return [["unknown", mute, "Unknown (< 50 passes)"], ["right", s1, "Right"], ["left", s2, "Left"], ["two-footed", s3, "Two-footed"]]
+      .filter(([k]) => m.has(k)).map(([k, c, l]) => ({ name: l, color: c, idx: m.get(k), muted: c === mute }));
+  }
+  const field = state.colour === "pos" ? "pos" : state.colour;
+  const label = state.colour === "pos" ? POS_NAMES[state.highlight] : state.highlight;
+  const m = by((p) => (p[field] === state.highlight ? "hit" : "rest"));
+  return [{ name: "Others", color: mute, idx: m.get("rest") || [], muted: true },
+          { name: label, color: s1, idx: m.get("hit") || [], muted: false }];
+}
+
+function hover(i) {
+  const p = P[i];
+  return `<b>${esc(p.name)}</b><br>${esc(p.team)} · ${esc(p.league)}<br>` +
+         `${esc(p.position)} · ${p.foot} foot · ${p.minutes.toLocaleString()} min`;
+}
+
+function axisTitles(sp) {
+  if (state.view === "umap2") return ["UMAP 1", "UMAP 2", ""];
+  const v = sp.pca_var.map((x) => `${Math.round(x * 100)}%`);
+  return [`PC1 (${v[0]})`, `PC2 (${v[1]})`, `PC3 (${v[2]})`];
+}
+
+function render() {
+  const sp = space();
+  const coords = sp[state.view];
+  const is3d = state.view === "pca3";
+  const surface = css("--surface-1"), ink = css("--text-primary"), ink2 = css("--text-secondary"),
+        muted = css("--text-muted"), grid = css("--gridline");
+  const traces = [];
+  for (const g of groups()) {
+    const pts = g.idx;
+    const base = {
+      name: `${g.name} (${pts.length})`,
+      x: pts.map((i) => coords[i][0]), y: pts.map((i) => coords[i][1]),
+      customdata: pts, text: pts.map(hover), hovertemplate: "%{text}<extra></extra>",
+      marker: { color: g.color, size: is3d ? 4 : 8, opacity: g.muted ? 0.55 : 0.9,
+                line: is3d ? { width: 0 } : { color: surface, width: 1 } },
+    };
+    traces.push(is3d ? { ...base, type: "scatter3d", mode: "markers", z: pts.map((i) => coords[i][2]) }
+                     : { ...base, type: "scatter", mode: "markers" });
+  }
+  if (state.selected !== null) {
+    const s = state.selected, nn = sp.nn[s];
+    const pick = (idx, d) => idx.map((i) => coords[i][d]);
+    if (!is3d) {
+      const lx = [], ly = [];
+      for (const j of nn) { lx.push(coords[s][0], coords[j][0], null); ly.push(coords[s][1], coords[j][1], null); }
+      traces.push({ type: "scatter", mode: "lines", x: lx, y: ly, hoverinfo: "skip", showlegend: false,
+                    line: { color: muted, width: 1 } });
+    }
+    const ring = (idx, size, width, name, labels) => {
+      const t = { name, x: pick(idx, 0), y: pick(idx, 1), customdata: idx, text: idx.map(hover),
+                  hovertemplate: "%{text}<extra></extra>", mode: labels ? "markers+text" : "markers",
+                  textposition: "top center", textfont: { color: ink, size: 12 },
+                  marker: { size, color: "rgba(0,0,0,0)", line: { color: ink, width } } };
+      if (labels) t.texttemplate = labels;
+      return is3d ? { ...t, type: "scatter3d", z: pick(idx, 2) } : { ...t, type: "scatter" };
+    };
+    traces.push(ring(nn, is3d ? 7 : 13, 2, "10 nearest (full space)", null));
+    traces.push(ring([s], is3d ? 10 : 18, 3, P[s].name, P[s].name));
+  }
+  const [tx, ty, tz] = axisTitles(sp);
+  const axis = (title) => ({ title: { text: title, font: { color: muted, size: 12 } }, showticklabels: false,
+                             showgrid: false, zeroline: false, showline: false, ticks: "" });
+  const layout = {
+    paper_bgcolor: surface, plot_bgcolor: surface, font: { color: ink2, family: "system-ui, sans-serif" },
+    margin: { l: 36, r: 16, t: 40, b: 36 }, hovermode: "closest", uirevision: `${state.space}-${state.view}`,
+    hoverlabel: { bgcolor: surface, bordercolor: grid, font: { color: ink } },
+    legend: { orientation: "h", y: 1.08, x: 0, font: { color: ink2 }, itemclick: "toggle" },
+  };
+  if (is3d) {
+    layout.scene = { xaxis: { ...axis(tx), showbackground: false }, yaxis: { ...axis(ty), showbackground: false },
+                     zaxis: { ...axis(tz), showbackground: false }, bgcolor: surface };
+  } else {
+    layout.xaxis = axis(tx);
+    layout.yaxis = { ...axis(ty), scaleanchor: state.view === "pca2" ? "x" : undefined };
+  }
+  const plot = document.getElementById("plot");
+  Plotly.react(plot, traces, layout, { responsive: true, displaylogo: false,
+                                       modeBarButtonsToRemove: ["select2d", "lasso2d"] });
+  if (!plot._wired) {
+    plot.on("plotly_click", (ev) => { const pt = ev.points[0]; if (pt && pt.customdata !== undefined) select(pt.customdata); });
+    plot._wired = true;
+  }
+  document.getElementById("note").textContent =
+    `${sp.label}: ${sp.dim}-dimensional embedding. ` +
+    (state.view === "umap2" ? "UMAP keeps local neighbourhoods; distances between far-apart clusters are not meaningful. "
+                            : `PCA keeps the main linear axes: the 3 components shown explain ${Math.round(sp.pca_var.reduce((a, b) => a + b, 0) * 100)}% of the variance. `) +
+    "Nearest neighbours are always computed by cosine similarity in the full space, not in this picture.";
+  renderPanel();
+}
+
+function renderPanel() {
+  const el = document.getElementById("panel");
+  if (state.selected === null) {
+    el.innerHTML = `<h2>Nearest neighbours</h2><p class="empty">Click a point or search for a player to list the
+      10 most similar players in the selected embedding.</p>`;
+    return;
+  }
+  const sp = space(), s = state.selected, p = P[s];
+  const rows = sp.nn[s].map((j, r) => {
+    const q = P[j];
+    return `<tr data-i="${j}"><td class="num">${r + 1}</td><td>${esc(q.name)}<div class="meta">${esc(q.team)} · ${esc(q.league)} · ${q.pos}</div></td>
+      <td class="num">${sp.sims[s][r].toFixed(3)}</td></tr>`;
+  }).join("");
+  let overlap = "";
+  if (DATA.spaces.length > 1) {
+    const other = DATA.spaces.find((x) => x.key !== state.space);
+    const shared = sp.nn[s].filter((j) => other.nn[s].includes(j)).length;
+    overlap = `<div class="overlap">${shared} of 10 also appear in the ${esc(other.label)} top 10.</div>`;
+  }
+  el.innerHTML = `<h2>${esc(p.name)}</h2>
+    <p class="sub">${esc(p.team)} · ${esc(p.league)}<br>${esc(p.position)} · ${p.foot} foot · ${p.minutes.toLocaleString()} min</p>
+    <table><thead><tr><th class="num">#</th><th>Most similar (${esc(sp.label)})</th><th class="num">cosine</th></tr></thead>
+    <tbody>${rows}</tbody></table>${overlap}`;
+  el.querySelectorAll("tbody tr").forEach((tr) => { tr.onclick = () => select(Number(tr.dataset.i)); });
+}
+
+function select(i) {
+  state.selected = i;
+  document.getElementById("search").value = `${P[i].name} (${P[i].team})`;
+  writeHash();
+  render();
+}
+
+// Deep links: #player=<statsbomb id>&space=model|baseline&view=umap2|pca2|pca3&colour=line|foot
+function writeHash() {
+  const h = new URLSearchParams({ space: state.space, view: state.view, colour: state.colour });
+  if (state.selected !== null) h.set("player", P[state.selected].id);
+  history.replaceState(null, "", `#${h}`);
+}
+function readHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (DATA.spaces.some((s) => s.key === h.get("space"))) state.space = h.get("space");
+  if (VIEWS.some((v) => v.key === h.get("view"))) state.view = h.get("view");
+  if (["line", "foot"].includes(h.get("colour"))) { state.colour = h.get("colour"); colourSel.value = state.colour; }
+  const i = P.findIndex((p) => String(p.id) === h.get("player"));
+  if (i >= 0) { state.selected = i; document.getElementById("search").value = `${P[i].name} (${P[i].team})`; }
+  segmented(document.getElementById("space-seg"), DATA.spaces, "space");
+  segmented(document.getElementById("view-seg"), VIEWS, "view");
+}
+
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
+readHash();
+render();
+</script>
+</body>
+</html>

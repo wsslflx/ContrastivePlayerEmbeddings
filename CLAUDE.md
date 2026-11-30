@@ -14,7 +14,10 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
 - `make data` – `wpe prepare`: download StatsBomb JSON (cached, gzipped) + Parquet + features
 - `make features` / `make baseline` – rebuild splits/tokens/metadata; fit + evaluate the
   stats baseline
-- `make train` / `make profile` – `wpe train|profile --config configs/default.yaml`
+- `make train` / `make evaluate` / `make report` – train (best checkpoint by val), score
+  `best/` on val+test, print val and test tables over all runs (seeds grouped by `-s<N>`)
+- `make sweep` – `scripts/m2_sweep.sh`, M2 variant comparison on val (~25 min/run on MPS)
+- `make profile` – torch.profiler trace of a few training steps
 
 ## Conventions
 - **Config**: every hyperparameter/path lives in `src/women_player_embedding/config.py`
@@ -22,7 +25,7 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
   `WPE_SECTION__KEY` take priority over the YAML (e.g. `WPE_RUN_NAME=x`). No loose dicts or
   new argparse flags; add a config field instead.
 - **Tensors**: annotate tensor args/returns with jaxtyping shapes, reusing the dim names in
-  `model.py` (`batch seq feat embed model`). Single-dim strings need a leading space
+  `model.py` (`batch seq field feat model embed`). Single-dim strings need a leading space
   (`Int[Tensor, " seq"]`) to keep ruff F821 quiet. Runtime checks are on in tests
   (`tests/conftest.py` import hook) and with `WPE_TYPECHECK=1`, never in the hot path.
 - **Devices**: never hardcode `.cuda()`/device strings; use the `Accelerator` from `train.py`.
@@ -36,5 +39,9 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
   train-split profiles ≥ 450 min; queries = val/test player-matches and pooled windows). Report
   teammates-only re-ID next to global re-ID; it is the metric team identity can't inflate.
 - **Splits** are chronological per league (`features/splits.parquet`); never re-split randomly.
+  Choose variants on val (`best/val_metrics.json`); run `wpe evaluate` (test) only for the
+  final candidates.
+- **W&B**: credentials live in `.env` (gitignored, loaded by the CLI); without a key runs log
+  offline (`wandb sync wandb/`). Tests force `WANDB_MODE=disabled`.
 - Tests: mark network/long tests `slow`, GPU tests `gpu`.
 - Attribution: any published plot/README must credit StatsBomb **with their logo** (licence §1.4).

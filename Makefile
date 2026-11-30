@@ -1,4 +1,4 @@
-.PHONY: setup check test test-all data features baseline baseline-ablations train profile
+.PHONY: setup check test test-all data features baseline baseline-ablations train evaluate report sweep viz profile
 
 CONFIG ?= configs/default.yaml
 
@@ -32,6 +32,18 @@ baseline-ablations:
 
 train:
 	uv run wpe train --config $(CONFIG)
+
+evaluate:  # scores outputs/<run_name>/best on val + test
+	uv run wpe evaluate --config $(CONFIG)
+
+report:
+	uv run wpe report --config $(CONFIG)
+
+sweep:
+	./scripts/m2_sweep.sh
+
+viz:  # outputs/viz/player_space.html for run_name (e.g. WPE_RUN_NAME=m2-default make viz)
+	uv run wpe viz --config $(CONFIG)
 
 profile:
 	uv run wpe profile --config $(CONFIG)

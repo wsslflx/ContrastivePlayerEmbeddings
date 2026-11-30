@@ -1,56 +1,73 @@
 from __future__ import annotations
 
+import json
 import math
 
+import pandas as pd
 import torch
 
 from women_player_embedding.config import Config
-from women_player_embedding.model import EventEncoder, info_nce
-from women_player_embedding.train import SyntheticPairs, train
+from women_player_embedding.dataset import Batch, TokenStore, collate
+from women_player_embedding.model import supcon_loss
+from women_player_embedding.train import build_model, evaluate_run, train
 
 
-def test_smoke_train_and_resume(tiny_cfg: Config) -> None:
-    metrics = train(tiny_cfg)
-    assert math.isfinite(metrics["train/loss"])
-    assert 0.0 <= metrics["val/top1"] <= 1.0
+def test_smoke_train_evaluate_and_resume(
+    tiny_cfg: Config, store: TokenStore, metadata: pd.DataFrame
+) -> None:
+    best = train(tiny_cfg, store, metadata)
+    sel = tiny_cfg.train.select_metric
+    assert math.isfinite(best[sel])
+    assert "val/alt/reid/match/outfield/all/top1" in best  # other retrieval vector too
 
-    ckpt_root = tiny_cfg.train.output_dir / "test" / "checkpoints"
-    ckpts = sorted(ckpt_root.iterdir())
-    assert [p.name for p in ckpts] == ["step_0000003", "step_0000006"]
-    assert any(p.suffix == ".safetensors" for p in ckpts[-1].iterdir())
+    run = tiny_cfg.train.output_dir / "test"
+    assert (run / "best" / "model.safetensors").exists()
+    assert json.loads((run / "best" / "val_metrics.json").read_text())[sel] == best[sel]
+    assert json.loads((run / "last" / "trainer_state.json").read_text())["epoch"] == 1
+
+    metrics = evaluate_run(tiny_cfg, store, metadata)
+    assert math.isfinite(metrics["test/reid/match/outfield/all/top1"])
+    assert metrics["test/reid/window/outfield/all/n"] > 0
+    assert (run / "eval" / "sample_embeddings.parquet").exists()
 
     resumed = tiny_cfg.model_copy(
-        update={"train": tiny_cfg.train.model_copy(update={"resume": ckpts[0], "max_steps": 8})}
+        update={"train": tiny_cfg.train.model_copy(update={"resume": run / "last", "epochs": 3})}
     )
-    metrics = train(resumed)
-    assert (ckpt_root / "step_0000008").exists()
+    train(resumed, store, metadata)
+    assert json.loads((run / "last" / "trainer_state.json").read_text())["epoch"] == 2
 
 
-def test_initial_loss_matches_log_batch(tiny_cfg: Config) -> None:
+def _batch(store: TokenStore, rows: list[int]) -> Batch:
+    items = [(*store.slice(r), int(store.index["player_id"].iloc[r])) for r in rows]
+    return collate(items)
+
+
+def test_initial_loss_matches_log_batch(tiny_cfg: Config, store: TokenStore) -> None:
     torch.manual_seed(0)
-    ds = SyntheticPairs(64, 12, tiny_cfg.model, seed=0)
-    model = EventEncoder(tiny_cfg.model)
-    a = [ds[i][0] for i in range(64)]
-    b = [ds[i][1] for i in range(64)]
-    za = model(*(torch.stack(x) for x in zip(*a, strict=True)))
-    zb = model(*(torch.stack(x) for x in zip(*b, strict=True)))
-    # temperature 1 so random-ish embeddings give ~ln(batch)
-    assert abs(info_nce(za, zb, 1.0).item() - math.log(64)) < 0.5
+    model = build_model(tiny_cfg, store).eval()
+    rows = list(range(0, 64))  # ~13 players x 5 matches
+    b = _batch(store, rows)
+    _, z = model(b.cat, b.cont, b.mask)
+    loss = supcon_loss(z, b.labels, temperature=1.0).item()
+    assert abs(loss - math.log(len(rows) - 1)) < 0.5
 
 
-def test_overfits_single_batch(tiny_cfg: Config) -> None:
+def test_overfits_single_batch(tiny_cfg: Config, store: TokenStore) -> None:
     torch.manual_seed(0)
-    ds = SyntheticPairs(16, 12, tiny_cfg.model, seed=0)
-    batch_a = [torch.stack(x) for x in zip(*[ds[i][0] for i in range(16)], strict=True)]
-    batch_b = [torch.stack(x) for x in zip(*[ds[i][1] for i in range(16)], strict=True)]
-    model = EventEncoder(tiny_cfg.model)
+    model = build_model(tiny_cfg, store)
+    b = _batch(store, list(range(0, 32)))
     opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
     first = None
     for _ in range(150):
-        loss = info_nce(model(*batch_a), model(*batch_b), 0.1)
+        _, z = model(b.cat, b.cont, b.mask)
+        loss = supcon_loss(z, b.labels, 0.1)
         opt.zero_grad()
         loss.backward()
         opt.step()
         first = first if first is not None else loss.item()
+    # With several positives per anchor SupCon's floor is mean(log n_pos), not 0.
+    same = b.labels[:, None] == b.labels[None, :]
+    n_pos = same.sum(dim=1) - 1
+    floor = torch.log(n_pos[n_pos > 0].float()).mean().item()
     assert first is not None
-    assert loss.item() < 0.1 * first
+    assert loss.item() - floor < 0.25 * (first - floor)

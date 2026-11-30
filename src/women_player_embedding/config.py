@@ -102,38 +102,59 @@ class EvalConfig(_Frozen):
 
 
 class ModelConfig(_Frozen):
-    n_event_types: int = Field(default=64, ge=1)
-    n_cont_features: int = Field(default=6, ge=1)
     d_model: int = Field(default=128, ge=8)
     n_heads: int = Field(default=4, ge=1)
-    n_layers: int = Field(default=2, ge=1)
+    n_layers: int = Field(default=4, ge=1)
     dropout: float = Field(default=0.1, ge=0.0, lt=1.0)
+    # Output size of the projection head (the contrastive space).
     embed_dim: int = Field(default=64, ge=2)
-    max_len: int = Field(default=256, ge=1)
+    pooling: Literal["attention", "mean"] = "attention"
+    # Fourier features for the 4 pitch coordinates: frequencies 2^0 .. 2^(n-1) (x pi).
+    fourier_freqs: int = Field(default=6, ge=0)
 
 
 class TrainConfig(_Frozen):
     seed: int = 0
-    batch_size: int = Field(default=64, ge=2)
+    # Batch = teams_per_batch x players_per_team x views_per_player player-matches.
+    teams_per_batch: int = Field(default=8, ge=1)
+    players_per_team: int = Field(default=8, ge=1)
+    views_per_player: int = Field(default=2, ge=2)
+    epochs: int = Field(default=30, ge=1)
+    # Hard cap on optimiser steps (smoke tests / profiling); None = epochs decide.
+    max_steps: int | None = Field(default=None, ge=1)
     lr: float = Field(default=3e-4, gt=0)
     weight_decay: float = Field(default=0.05, ge=0)
-    warmup_steps: int = Field(default=100, ge=0)
-    max_steps: int = Field(default=2000, ge=1)
+    warmup_steps: int = Field(default=200, ge=0)
     grad_clip: float | None = 1.0
     grad_accum_steps: int = Field(default=1, ge=1)
     temperature: float = Field(default=0.1, gt=0)
+    # Training sequences are cropped to at most this many events (eval uses features.max_len).
+    # Attention memory grows with length^2: 192 needs ~1/3 of 320's GPU memory on MPS.
+    max_train_len: int = Field(default=192, ge=1)
+    # Augmentations (train only).
+    crop_min_frac: float = Field(default=0.6, gt=0, le=1)
+    event_dropout: float = Field(default=0.1, ge=0, lt=1)
+    jitter: float = Field(default=1.5, ge=0)  # std of coordinate noise, pitch units
+    # Which vector is used for retrieval/evaluation.
+    retrieval: Literal["pre_head", "post_head"] = "pre_head"
+    # Checkpoint selection metric (val split, outfield players).
+    select_metric: str = "val/reid/match/outfield/teammates/mrr"
     # "auto" = bf16 on CUDA devices that support it, otherwise full precision.
     mixed_precision: Literal["auto", "no", "bf16", "fp16"] = "auto"
     compile: bool = False
-    num_workers: int = Field(default=0, ge=0)
+    eval_batch_size: int = Field(default=256, ge=1)
+    # Pad batches to a multiple of this length (bounds distinct shapes -> allocator cache).
+    pad_multiple: int = Field(default=32, ge=1)
+    # Release cached accelerator memory every N steps (MPS/CUDA); 0 = never.
+    empty_cache_every: int = Field(default=50, ge=0)
     log_every: int = Field(default=20, ge=1)
-    eval_every: int = Field(default=200, ge=1)
-    checkpoint_every: int = Field(default=500, ge=1)
+    eval_every_epochs: int = Field(default=1, ge=1)
     output_dir: Path = Path("outputs")
     resume: Path | None = None
-    # Synthetic data sizes, used until the real event dataset lands (milestone 2).
-    synthetic_players: int = Field(default=512, ge=2)
-    synthetic_seq_len: int = Field(default=64, ge=1)
+
+    @property
+    def batch_size(self) -> int:
+        return self.teams_per_batch * self.players_per_team * self.views_per_player
 
 
 class WandbConfig(_Frozen):

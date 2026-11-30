@@ -14,6 +14,7 @@ freeze frames).
 make setup          # uv sync + git hooks
 make data           # download raw JSON (cached), build Parquet tables + features
 make baseline       # fit + evaluate the aggregated-stats baseline
+make viz            # interactive map of the embedding spaces -> outputs/viz/player_space.html
 make test           # fast test suite (what CI runs)
 make train          # training (synthetic data until milestone 2)
 ```

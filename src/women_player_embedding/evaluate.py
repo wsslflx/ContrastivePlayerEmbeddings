@@ -201,17 +201,43 @@ def main_team(pm: pd.DataFrame) -> pd.Series:
 def gallery_players(
     samples: pd.DataFrame, metadata: pd.DataFrame, min_minutes: float
 ) -> pd.DataFrame:
-    """Gallery membership from train player-matches.
+    """Gallery membership: players with >= `min_minutes` train minutes (from metadata).
 
-    `samples` needs match_id, player_id, team_id, minutes, split. Returns player_id,
-    team_id (main train team), position_group, league for players above `min_minutes`.
+    `samples` (match_id, player_id, team_id, minutes, split) only decides each player's
+    gallery team (most train minutes). Returns player_id, team_id, position_group, league.
     """
-    train = samples[samples["split"] == "train"]
-    minutes = train.groupby("player_id")["minutes"].sum()
-    ids = minutes[minutes >= min_minutes].index
-    g = pd.DataFrame({"player_id": ids})
-    g["team_id"] = g["player_id"].map(main_team(train))
     info = metadata.set_index("player_id")
+    ids = info.index[info["train_minutes"] >= min_minutes]
+    train = samples[(samples["split"] == "train") & samples["player_id"].isin(ids)]
+    g = pd.DataFrame({"player_id": np.sort(train["player_id"].unique())})
+    g["team_id"] = g["player_id"].map(main_team(train))
     g["position_group"] = g["player_id"].map(info["position_group"])
     g["league"] = g["player_id"].map(info["competition_name"])
-    return g.sort_values("player_id").reset_index(drop=True)
+    return g.reset_index(drop=True)
+
+
+def sample_eval_sets(
+    samples: EmbeddingTable, metadata: pd.DataFrame, split: str, min_gallery_minutes: float
+) -> tuple[EmbeddingTable, dict[str, EmbeddingTable]]:
+    """Gallery + queries from per-player-match vectors (the model path).
+
+    `samples.meta` needs match_id, player_id, team_id, minutes, split, is_sample. Gallery
+    profiles are minutes-weighted means of train samples; queries are `split` samples
+    ("match") and their per-player pooled mean ("window").
+    """
+    meta = samples.meta
+    gm = gallery_players(meta, metadata, min_gallery_minutes)
+    in_gallery = meta["player_id"].isin(gm["player_id"])
+    train = samples.subset((meta["split"] == "train") & meta["is_sample"] & in_gallery)
+    prof = aggregate(train, ["player_id"])
+    order = pd.Series(np.arange(len(prof.meta)), index=prof.meta["player_id"])
+    gm = gm[gm["player_id"].isin(order.index)].reset_index(drop=True)
+    gallery = EmbeddingTable(gm, prof.vecs[order.loc[gm["player_id"]].to_numpy()])
+
+    q = samples.subset((meta["split"] == split) & meta["is_sample"] & in_gallery)
+    q_match = EmbeddingTable(
+        q.meta[["match_id", "player_id", "team_id", "minutes"]].reset_index(drop=True), q.vecs
+    )
+    window = aggregate(q, ["player_id"])
+    window.meta["team_id"] = window.meta["player_id"].map(main_team(q.meta))
+    return gallery, {"match": q_match, "window": window}
