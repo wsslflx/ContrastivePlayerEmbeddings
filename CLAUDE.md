@@ -1,0 +1,33 @@
+# CLAUDE.md
+
+Contrastive player embeddings from StatsBomb women's football event data (part 1 of a
+larger project; part 2 will be a GraphRAG scouting assistant consuming these embeddings).
+
+## Stack
+uv (never pip/poetry/conda) · ruff · ty · pre-commit · pydantic(-settings) · jaxtyping +
+beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
+
+## Commands
+- `make setup` – `uv sync` + install git hooks
+- `make check` – ruff check, ruff format --check, ty check (same as CI)
+- `make test` – `uv run pytest -m "not gpu and not slow"` (CI subset; also runs on pre-push)
+- `make data` – `wpe prepare`: download StatsBomb JSON (cached, gzipped) + build Parquet
+- `make train` / `make profile` – `wpe train|profile --config configs/default.yaml`
+
+## Conventions
+- **Config**: every hyperparameter/path lives in `src/women_player_embedding/config.py`
+  (pydantic, `extra="forbid"`, `frozen=True`). Load via `load_config(yaml)`; env overrides
+  use `WPE_SECTION__KEY`. No loose dicts or new argparse flags; add a config field instead.
+- **Tensors**: annotate tensor args/returns with jaxtyping shapes, reusing the dim names in
+  `model.py` (`batch seq feat embed model`). Single-dim strings need a leading space
+  (`Int[Tensor, " seq"]`) to keep ruff F821 quiet. Runtime checks are on in tests
+  (`tests/conftest.py` import hook) and with `WPE_TYPECHECK=1`, never in the hot path.
+- **Devices**: never hardcode `.cuda()`/device strings; use the `Accelerator` from `train.py`.
+  Mixed precision comes from `train.mixed_precision` (`auto` = bf16 on capable CUDA).
+- **Training loop**: no `.item()`/`.cpu()` per step; sync only at log intervals.
+- **Data**: `data/` is gitignored. StatsBomb's licence forbids redistributing the data:
+  never commit raw/processed data or publish it. Splits are by match and stored by id.
+- **Stable ids**: `player_id` is StatsBomb's player id; keep it as the join key for exports.
+- **Secrets**: never commit `.env`, W&B keys or credentials.
+- Tests: mark network/long tests `slow`, GPU tests `gpu`.
+- Attribution: any published plot/README must credit StatsBomb **with their logo** (licence §1.4).

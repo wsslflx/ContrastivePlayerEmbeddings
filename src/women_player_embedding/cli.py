@@ -1,0 +1,57 @@
+"""Command line entry point: `wpe {download,build,prepare,train,profile} [--config X.yaml]`.
+
+All settings come from the YAML config (+ `WPE_*` env overrides); the CLI only picks the
+command and the config file. Set `WPE_TYPECHECK=1` to enable runtime jaxtyping/beartype
+shape checks on the model (debug runs only: it slows the hot path).
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+from pathlib import Path
+
+from women_player_embedding.config import load_config
+from women_player_embedding.utils import setup_logging
+
+COMMANDS = ("download", "build", "prepare", "train", "profile")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="wpe", description=__doc__)
+    parser.add_argument("command", choices=COMMANDS)
+    parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
+    args = parser.parse_args(argv)
+
+    setup_logging()
+    cfg = load_config(args.config if args.config.exists() else None)
+    if not args.config.exists():
+        logging.getLogger(__name__).warning("%s not found, using defaults", args.config)
+
+    if os.environ.get("WPE_TYPECHECK") == "1":
+        from jaxtyping import install_import_hook
+
+        with install_import_hook("women_player_embedding.model", "beartype.beartype"):
+            import women_player_embedding.model  # noqa: F401
+
+    if args.command in ("download", "prepare"):
+        from women_player_embedding.data import download
+
+        download(cfg.data)
+    if args.command in ("build", "prepare"):
+        from women_player_embedding.data import build_parquet
+
+        build_parquet(cfg.data)
+    if args.command == "train":
+        from women_player_embedding.train import train
+
+        train(cfg)
+    if args.command == "profile":
+        from women_player_embedding.profile import run_profile
+
+        run_profile(cfg)
+
+
+if __name__ == "__main__":
+    main()

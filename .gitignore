@@ -1,0 +1,26 @@
+# Python / envs
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets
+.env
+
+# Data (StatsBomb terms forbid redistribution: never commit raw or processed data)
+data/
+
+# Runs, checkpoints, profiles
+outputs/
+wandb/
+checkpoints/
+*.safetensors
+*.pt
+*.ckpt
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

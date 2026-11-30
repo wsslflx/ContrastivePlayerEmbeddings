@@ -1,0 +1,67 @@
+[project]
+name = "women-player-embedding"
+version = "0.1.0"
+description = "Contrastive player embeddings from StatsBomb women's football event data"
+readme = "README.md"
+authors = [
+    { name = "Deckenlampe", email = "FelixWissel@outlook.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "accelerate>=1.16.0",
+    "jaxtyping>=0.3.11",
+    "numpy>=2.5.5",
+    "pandas>=3.1.1",
+    "pyarrow>=26.0.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.3",
+    "pyyaml>=6.0.4",
+    "safetensors>=0.8.0",
+    "torch>=2.15.0",
+    "tqdm>=4.70.1",
+    "wandb>=0.31.2",
+]
+
+[project.scripts]
+wpe = "women_player_embedding.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+# --- PyTorch ---------------------------------------------------------------
+# macOS: default PyPI wheels (CPU + MPS). Linux (CI, cloud): CPU-only wheels so
+# runners never download CUDA builds. For a CUDA box, add a cu1xx index and
+# point the linux marker at it.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+# --- Tooling ---------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "NPY"]
+ignore = ["F722"] # jaxtyping shape strings like "batch seq" are not forward refs
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "gpu: requires a GPU",
+    "slow: long-running test (network, full data, many steps)",
+]
+
+[dependency-groups]
+dev = [
+    "beartype>=0.23.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "ty>=0.0.114",
+]
