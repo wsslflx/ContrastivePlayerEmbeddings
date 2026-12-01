@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 
 import numpy as np
+import pytest
 
 from women_player_embedding.config import TrainConfig
 from women_player_embedding.dataset import (
@@ -84,3 +85,30 @@ def test_team_batch_sampler_structure() -> None:
     assert list(sampler) == batches  # deterministic per epoch
     sampler.set_epoch(1)
     assert list(sampler) != batches
+
+
+def test_team_batch_sampler_league_grouping() -> None:
+    cfg = TrainConfig(teams_per_batch=2, players_per_team=2, views_per_player=2)
+    teams, players = [], []
+    for t in range(4):
+        for p in range(3):
+            teams += [t] * 2
+            players += [t * 10 + p] * 2
+    league = {0: "A", 1: "A", 2: "B", 3: "B"}
+    teams_arr = np.array(teams)
+    grouped = TeamBatchSampler(
+        teams_arr,
+        np.array(players),
+        cfg.model_copy(update={"batch_grouping": "league"}),
+        0,
+        team_league=league,
+    )
+    for batch in grouped:
+        assert len({league[t] for t in teams_arr[batch].tolist()}) == 1
+    with pytest.raises(ValueError, match="team_league"):
+        TeamBatchSampler(
+            teams_arr, np.array(players), cfg.model_copy(update={"batch_grouping": "league"}), 0
+        )
+    # "mixed" ignores leagues and keeps the M2 batch order
+    mixed = TeamBatchSampler(teams_arr, np.array(players), cfg, 0, team_league=league)
+    assert list(mixed) == list(TeamBatchSampler(teams_arr, np.array(players), cfg, 0))

@@ -16,7 +16,8 @@ make data           # download raw JSON (cached), build Parquet tables + feature
 make baseline       # fit + evaluate the aggregated-stats baseline
 make viz            # interactive map of the embedding spaces -> outputs/viz/player_space.html
 make test           # fast test suite (what CI runs)
-make train          # training (synthetic data until milestone 2)
+make train          # train the event Transformer (best checkpoint selected on val)
+make evaluate       # score the best checkpoint on val + test
 ```
 
 Optional: `wandb login`, or set `WANDB_MODE=offline|disabled` (see `.env.example`).
@@ -61,6 +62,24 @@ Gallery: 972 players.
 | shares, side-agnostic | 0.072 | 0.143 | 0.168 | 0.511 | 0.796 | 0.115 | 0.045 |
 | per-90, side-aware | 0.085 | 0.167 | 0.192 | 0.568 | 0.796 | 0.105 | 0.033 |
 | chance / majority | 0.001 | | 0.001 | 0.063 | 0.215 | 0.020 | 0.015 |
+
+## Model results (test split, outfield players)
+
+Event Transformer (4 layers, d=128, attention pooling) trained with SupCon on player-match
+event sequences, with team-aware batches (8 teams × 8 players × 2 matches). Variants were
+compared on val (`scripts/m2_sweep.sh`). The winner uses no augmentation and retrieves with the
+64-d projection-head output. Mean ± std over 3 seeds (`scripts/m2_final.sh`). The baseline row
+is the strongest baseline variant (per-90).
+
+| method | match top-1 | match MRR | window top-1 | teammates match top-1 | teammates match MRR | position probe | team probe | league probe | same-team NN |
+|---|---|---|---|---|---|---|---|---|---|
+| baseline (per-90) | 0.085 | 0.167 | 0.192 | 0.568 | 0.718 | 0.796 | 0.105 | 0.403 | 0.033 |
+| model (m2-final) | **0.149 ± 0.003** | **0.256 ± 0.004** | **0.289 ± 0.006** | **0.716 ± 0.008** | **0.834 ± 0.005** | **0.844 ± 0.003** | **0.079 ± 0.006** | 0.418 ± 0.017 | **0.024 ± 0.001** |
+
+Team and league probes and same-team NN should be *low*: a lower value means the embedding
+carries less club/league identity. The pre-head 128-d vector has a higher league probe
+(≈ 0.52), which is why retrieval uses the post-head vector. Goalkeepers are scored separately
+(match top-1 0.161 ± 0.021 vs. 0.089 for the baseline).
 
 ## Data source and licence
 

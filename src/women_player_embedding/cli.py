@@ -3,7 +3,9 @@
 Commands: download, build (Parquet), features (splits/tokens/metadata), prepare (all three),
 baseline (fit + evaluate the stats baseline), train, evaluate (best checkpoint of
 `run_name` on val + test), report (table over all runs in the output dir),
-viz (interactive HTML map of the embedding spaces for `run_name`), profile.
+viz (interactive HTML map of the embedding spaces for `run_name`), profile,
+xcomp-prepare (national-team tournaments as test data), xcomp (cross-competition re-ID for
+`run_name` + baseline, raw and league-erased).
 
 Secrets such as WANDB_API_KEY are read from `.env` (see `.env.example`).
 
@@ -33,6 +35,8 @@ COMMANDS = (
     "report",
     "viz",
     "profile",
+    "xcomp-prepare",
+    "xcomp",
 )
 
 
@@ -90,6 +94,15 @@ def main(argv: list[str] | None = None) -> None:
         from women_player_embedding.viz import build_viz
 
         build_viz(cfg)
+    if args.command == "xcomp-prepare":
+        from women_player_embedding.crosscomp import prepare_xcomp, xcomp_sizes
+
+        prepare_xcomp(cfg)
+        print(xcomp_sizes(cfg).to_string())
+    if args.command == "xcomp":
+        from women_player_embedding.crosscomp import run_xcomp
+
+        run_xcomp(cfg)
     if args.command == "profile":
         from women_player_embedding.profile import run_profile
 

@@ -7,6 +7,7 @@ import pytest
 from women_player_embedding.config import EvalConfig
 from women_player_embedding.evaluate import (
     EmbeddingTable,
+    LinearEraser,
     aggregate,
     evaluate_embeddings,
     neighbour_shares,
@@ -89,3 +90,17 @@ def test_evaluate_embeddings_keys() -> None:
     assert m["test/reid/match/outfield/all/top1"] == 1.0
     assert m["test/reid/match/gk/all/n"] == 6
     assert "test/probe/position/acc" in m and "test/neighbours/same_team" in m
+
+
+def test_linear_eraser_removes_league_means_and_keeps_rest() -> None:
+    rng = np.random.default_rng(0)
+    labels = pd.Series(np.repeat(["A", "B", "C"], 100))
+    offsets = {"A": 0.0, "B": 2.0, "C": -1.5}
+    x = rng.normal(size=(300, 8))
+    x[:, 0] += labels.map(offsets).to_numpy()  # league lives in dim 0 only
+    eraser = LinearEraser.fit(x, labels)
+    y = eraser(x)
+    means = pd.DataFrame(y).groupby(labels.to_numpy()).mean().to_numpy()
+    assert np.allclose(means, means[0], atol=1e-5)  # no linear league signal left
+    assert np.linalg.matrix_rank(x - y, tol=1e-6) <= 2  # edits at most k-1 directions
+    assert np.argmax(((x - y) ** 2).mean(axis=0)) == 0  # the edit is mostly the league dim

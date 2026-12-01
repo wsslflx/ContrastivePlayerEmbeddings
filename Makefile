@@ -1,4 +1,4 @@
-.PHONY: setup check test test-all data features baseline baseline-ablations train evaluate report sweep viz profile
+.PHONY: setup check test test-all data features baseline baseline-ablations train evaluate report sweep viz profile sweep-m3 xcomp-prepare xcomp
 
 CONFIG ?= configs/default.yaml
 
@@ -38,6 +38,15 @@ evaluate:  # scores outputs/<run_name>/best on val + test
 
 report:
 	uv run wpe report --config $(CONFIG)
+
+sweep-m3:  # M3 league-invariance variants (needs `uv run wpe xcomp-prepare` once)
+	./scripts/m3_sweep.sh
+
+xcomp-prepare:
+	uv run wpe xcomp-prepare --config $(CONFIG)
+
+xcomp:  # cross-competition re-ID for run_name (needs `wpe evaluate` first)
+	uv run wpe xcomp --config $(CONFIG)
 
 sweep:
 	./scripts/m2_sweep.sh

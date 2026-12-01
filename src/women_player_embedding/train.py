@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
+import torch.nn.functional as F
 from accelerate import Accelerator
 from safetensors.torch import load_file, save_file
 from torch import nn
@@ -40,7 +41,7 @@ from women_player_embedding.evaluate import (
     sample_eval_sets,
     summary_table,
 )
-from women_player_embedding.model import EventEncoder, supcon_loss
+from women_player_embedding.model import EventEncoder, LeagueAdversary, supcon_loss
 from women_player_embedding.utils import git_info, resolve_wandb_mode, seed_everything
 
 log = logging.getLogger(__name__)
@@ -57,6 +58,14 @@ class Components:
     store: TokenStore
     metadata: pd.DataFrame
     total_steps: int
+    # League adversary (train.adv_league_weight > 0): classifier + player_id -> league index.
+    adversary: nn.Module | None = None
+    league_ids: torch.Tensor | None = None  # sorted player ids
+    league_of_player: torch.Tensor | None = None  # league index, aligned with league_ids
+
+    def league_labels(self, players: torch.Tensor) -> torch.Tensor:
+        assert self.league_ids is not None and self.league_of_player is not None
+        return self.league_of_player[torch.searchsorted(self.league_ids, players)]
 
 
 def resolve_mixed_precision(choice: str) -> str:
@@ -115,7 +124,10 @@ def build_components(
     rows = np.flatnonzero(((idx["split"] == "train") & idx["is_sample"]).to_numpy())
     players = idx["player_id"].to_numpy()[rows]
     teams = idx["team_id"].to_numpy()[rows]
-    sampler = TeamBatchSampler(teams, players, tc, seed=tc.seed)
+    player_league = metadata.set_index("player_id")["competition_name"]
+    sampler = TeamBatchSampler(
+        teams, players, tc, seed=tc.seed, team_league=team_leagues(teams, players, player_league)
+    )
     dataset = SequenceDataset(store, rows, players, tc.max_train_len, tc, seed=tc.seed)
     loader = DataLoader(
         dataset,
@@ -126,15 +138,51 @@ def build_components(
 
     total_steps = tc.max_steps or tc.epochs * len(sampler) // tc.grad_accum_steps
     model: nn.Module = build_model(cfg, store)
+    trainable = nn.ModuleList([model])
+    adversary: nn.Module | None = None
+    league_ids = league_of_player = None
+    if tc.adv_league_weight > 0:
+        leagues = sorted(player_league.loc[np.unique(players)].astype(str).unique())
+        d_in = cfg.model.embed_dim if tc.retrieval == "post_head" else cfg.model.d_model
+        adversary = LeagueAdversary(d_in, len(leagues))
+        trainable.append(adversary)
+        ids = np.unique(players)
+        code = {lg: i for i, lg in enumerate(leagues)}
+        league_ids = torch.from_numpy(ids.astype(np.int64)).to(accelerator.device)
+        league_of_player = torch.tensor(
+            [code[str(player_league.loc[p])] for p in ids], device=accelerator.device
+        )
     fused = accelerator.device.type in ("cuda", "mps")  # avoids a host sync per parameter
-    optimizer = torch.optim.AdamW(param_groups(model, tc.weight_decay), lr=tc.lr, fused=fused)
+    optimizer = torch.optim.AdamW(param_groups(trainable, tc.weight_decay), lr=tc.lr, fused=fused)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, warmup_cosine(tc, total_steps))
     model, optimizer, scheduler = accelerator.prepare(model, optimizer, scheduler)
+    if adversary is not None:
+        adversary = accelerator.prepare(adversary)
     if tc.compile:
         model = torch.compile(model)  # type: ignore[assignment]
     return Components(
-        accelerator, model, optimizer, scheduler, loader, sampler, store, metadata, total_steps
+        accelerator,
+        model,
+        optimizer,
+        scheduler,
+        loader,
+        sampler,
+        store,
+        metadata,
+        total_steps,
+        adversary,
+        league_ids,
+        league_of_player,
     )
+
+
+def team_leagues(
+    teams: np.ndarray, players: np.ndarray, player_league: pd.Series
+) -> dict[int, str]:
+    """team_id -> most common league among its training samples' players."""
+    df = pd.DataFrame({"team": teams, "league": player_league.reindex(players).to_numpy()})
+    df = df.dropna()
+    return df.groupby("team")["league"].agg(lambda s: s.mode().iloc[0]).to_dict()
 
 
 # --------------------------------------------------------------------------------------
@@ -306,6 +354,7 @@ def train(
 
     c.model.train()
     running = torch.zeros((), device=acc.device)
+    running_adv = torch.zeros(2, device=acc.device)  # adversary loss, accuracy
     n_since_log, t0 = 0, time.perf_counter()
     done = False
     for epoch in range(start_epoch, tc.epochs):
@@ -313,9 +362,17 @@ def train(
         for batch in c.train_loader:
             b = batch.to(acc.device)
             with acc.accumulate(c.model):
-                _, z = c.model(b.cat, b.cont, b.mask)
+                rep, z = c.model(b.cat, b.cont, b.mask)
                 loss = supcon_loss(z, b.labels, tc.temperature)
-                acc.backward(loss)
+                total = loss
+                if c.adversary is not None:
+                    logits = c.adversary(z if tc.retrieval == "post_head" else rep).float()
+                    y = c.league_labels(b.labels)
+                    adv_loss = F.cross_entropy(logits, y)
+                    total = loss + tc.adv_league_weight * adv_loss
+                    hit = (logits.argmax(dim=-1) == y).float().mean()
+                    running_adv += torch.stack([adv_loss.detach(), hit.detach()])
+                acc.backward(total)
                 if acc.sync_gradients and tc.grad_clip is not None:
                     acc.clip_grad_norm_(c.model.parameters(), tc.grad_clip)
                 c.optimizer.step()
@@ -339,6 +396,11 @@ def train(
                     "train/samples_per_s": n_since_log * tc.batch_size / dt,
                     "train/epoch": epoch,
                 }
+                if c.adversary is not None:
+                    adv_loss_mean, adv_acc = (running_adv / n_since_log).tolist()
+                    logs["train/adv_league_loss"] = adv_loss_mean
+                    logs["train/adv_league_acc"] = adv_acc
+                    running_adv.zero_()
                 if acc.device.type == "cuda":
                     logs["sys/gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 1e9
                 elif acc.device.type == "mps":

@@ -2,8 +2,15 @@
 # M2 variant comparison on the val split (~30 min per run on a 16 GB Apple-silicon Mac).
 # Each line: run name + WPE_* overrides relative to configs/default.yaml.
 # Selection uses val only; the test split is scored afterwards for the chosen variant.
+# The sweep ran against the pre-M2 defaults, pinned in BASE so it stays reproducible now that
+# configs/default.yaml holds the winner (no augmentation, post-head retrieval).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+BASE=(WPE_TRAIN__CROP_MIN_FRAC=0.6 WPE_TRAIN__EVENT_DROPOUT=0.1 WPE_TRAIN__JITTER=1.5
+      WPE_TRAIN__RETRIEVAL=pre_head)
+keep_awake=()
+command -v caffeinate >/dev/null && keep_awake=(caffeinate -i)
 
 run() {
   local name=$1; shift
@@ -12,7 +19,8 @@ run() {
     echo "skip $name (done)"; return
   fi
   echo "=== $name: $* ==="
-  env WPE_RUN_NAME="$name" WPE_WANDB__TAGS='["m2-sweep"]' "$@" uv run wpe train
+  "${keep_awake[@]}" env WPE_RUN_NAME="$name" WPE_WANDB__TAGS='["m2-sweep"]' "${BASE[@]}" "$@" \
+    uv run wpe train
 }
 
 run m2-default

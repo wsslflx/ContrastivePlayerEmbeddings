@@ -100,6 +100,41 @@ def reid_metrics(
     return out
 
 
+@dataclass(frozen=True)
+class LinearEraser:
+    """LEACE (Belrose et al., 2023): least-squares edit after which no linear classifier
+    can predict the concept better than a constant (on the fitting data).
+
+        x' = x - W^+ P W (x - mean)
+
+    W whitens x, and P projects onto the span of the whitened cross-covariance between x and
+    the one-hot concept. Fit on gallery profiles; applying it needs no labels, so queries can
+    be erased without knowing whose they are.
+    """
+
+    mean: np.ndarray
+    proj: np.ndarray  # (d, d) = W^+ P W
+
+    @classmethod
+    def fit(cls, x: np.ndarray, labels: pd.Series, eps: float = 1e-8) -> LinearEraser:
+        x = np.asarray(x, dtype=np.float64)
+        mean = x.mean(axis=0)
+        xc = x - mean
+        z = pd.get_dummies(labels.astype(str)).to_numpy(dtype=np.float64)
+        zc = z - z.mean(axis=0)
+        evals, evecs = np.linalg.eigh(xc.T @ xc / len(x))
+        keep = evals > eps * evals.max()
+        v, lam = evecs[:, keep], evals[keep]
+        w = v @ np.diag(lam**-0.5) @ v.T
+        w_pinv = v @ np.diag(lam**0.5) @ v.T
+        u, s, _ = np.linalg.svd(w @ (xc.T @ zc / len(x)), full_matrices=False)
+        u = u[:, s > eps * max(s.max(), eps)]
+        return cls(mean=mean, proj=w_pinv @ (u @ u.T) @ w)
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        return (x - (x - self.mean) @ self.proj.T).astype(np.float32)
+
+
 def probe_accuracy(x: np.ndarray, labels: pd.Series, folds: int, seed: int = 0) -> dict[str, float]:
     """Cross-validated logistic-regression accuracy, ignoring classes rarer than `folds`."""
     counts = labels.value_counts()

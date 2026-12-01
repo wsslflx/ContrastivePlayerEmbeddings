@@ -74,7 +74,12 @@ def projections(x: np.ndarray, seed: int = 0) -> dict[str, Any]:
     pca = PCA(n_components=3, random_state=seed).fit(z)
     p = pca.transform(z)
     u = umap.UMAP(
-        n_neighbors=15, min_dist=0.15, metric="cosine", random_state=seed, n_jobs=1
+        n_neighbors=15,
+        min_dist=0.15,
+        metric="cosine",
+        random_state=seed,
+        n_jobs=1,
+        compatibility_layout=True,  # pin the 0.5.x layout; the default changes in a later release
     ).fit_transform(z)
     return {
         "pca2": np.round(p[:, :2], 4).tolist(),

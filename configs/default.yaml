@@ -27,10 +27,11 @@ train:
   lr: 3.0e-4
   warmup_steps: 200
   temperature: 0.1
-  crop_min_frac: 0.6
-  event_dropout: 0.1
-  jitter: 1.5
-  retrieval: pre_head
+  # M2 winner (m2-final, 3 seeds): no augmentation, retrieve with the projection-head output.
+  crop_min_frac: 1.0
+  event_dropout: 0.0
+  jitter: 0.0
+  retrieval: post_head
   select_metric: val/reid/match/outfield/teammates/mrr
   mixed_precision: auto
   output_dir: outputs

@@ -8,7 +8,13 @@ import torch
 from jaxtyping import TypeCheckError
 
 from women_player_embedding.config import ModelConfig
-from women_player_embedding.model import EventEncoder, masked_mean, supcon_loss
+from women_player_embedding.model import (
+    EventEncoder,
+    LeagueAdversary,
+    grad_reverse,
+    masked_mean,
+    supcon_loss,
+)
 
 CAT_SIZES = (6, 5, 4)
 N_CONT = 10
@@ -99,3 +105,13 @@ def test_gradients_finite_and_nonzero() -> None:
     grads = [p.grad for p in model.parameters() if p.grad is not None]
     assert grads and all(torch.isfinite(g).all() for g in grads)
     assert any(g.abs().sum() > 0 for g in grads)
+
+
+def test_grad_reverse_and_adversary() -> None:
+    x = torch.randn(5, 8, requires_grad=True)
+    y = grad_reverse(x)
+    assert torch.equal(y, x)
+    y.sum().backward()
+    assert x.grad is not None and torch.equal(x.grad, -torch.ones_like(x))
+    adv = LeagueAdversary(8, n_leagues=3)
+    assert adv(torch.randn(5, 8)).shape == (5, 3)

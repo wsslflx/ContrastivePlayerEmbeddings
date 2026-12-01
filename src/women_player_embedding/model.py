@@ -114,6 +114,28 @@ class EventEncoder(nn.Module):
         return rep, z
 
 
+def grad_reverse(x: Tensor) -> Tensor:
+    """Identity in the forward pass, negated gradient in the backward pass."""
+    return 2 * x.detach() - x
+
+
+class LeagueAdversary(nn.Module):
+    """League classifier behind a gradient-reversal layer (Ganin & Lempitsky, 2015).
+
+    The classifier minimises its cross-entropy; the reversed gradient pushes the encoder to
+    make the league unpredictable from the input vector. The loss weight sets the strength.
+    """
+
+    def __init__(self, d_in: int, n_leagues: int, d_hidden: int = 64) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(d_in, d_hidden), nn.GELU(), nn.Linear(d_hidden, n_leagues)
+        )
+
+    def forward(self, x: Float[Tensor, "batch dim"]) -> Float[Tensor, "batch league"]:
+        return self.net(grad_reverse(x))
+
+
 def supcon_loss(
     z: Float[Tensor, "batch embed"], labels: Int[Tensor, " batch"], temperature: float
 ) -> Float[Tensor, ""]:

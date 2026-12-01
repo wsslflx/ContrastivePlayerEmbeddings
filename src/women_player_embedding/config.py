@@ -33,6 +33,13 @@ DEFAULT_COMPETITIONS: tuple[Competition, ...] = (
     Competition(competition_id=49, season_id=107, name="NWSL 2023"),
 )
 
+# National-team tournaments around the club seasons. Test data only (cross-competition re-ID):
+# never used for training, vocabularies or baseline fitting.
+DEFAULT_XCOMP_COMPETITIONS: tuple[Competition, ...] = (
+    Competition(competition_id=72, season_id=107, name="Women's World Cup 2023"),
+    Competition(competition_id=53, season_id=315, name="UEFA Women's Euro 2025"),
+)
+
 
 class DataConfig(_Frozen):
     base_url: str = "https://raw.githubusercontent.com/statsbomb/open-data/master/data"
@@ -40,6 +47,8 @@ class DataConfig(_Frozen):
     competitions: tuple[Competition, ...] = DEFAULT_COMPETITIONS
     download_workers: int = Field(default=8, ge=1, le=32)
     download_retries: int = Field(default=3, ge=1)
+    # Folder under data_dir for the Parquet tables (raw JSON cache is shared).
+    processed_name: str = "processed"
 
     @property
     def raw_dir(self) -> Path:
@@ -48,7 +57,7 @@ class DataConfig(_Frozen):
 
     @property
     def processed_dir(self) -> Path:
-        return self.data_dir / "processed"
+        return self.data_dir / self.processed_name
 
     @property
     def features_dir(self) -> Path:
@@ -137,6 +146,12 @@ class TrainConfig(_Frozen):
     jitter: float = Field(default=1.5, ge=0)  # std of coordinate noise, pitch units
     # Which vector is used for retrieval/evaluation.
     retrieval: Literal["pre_head", "post_head"] = "pre_head"
+    # League invariance (M3). "league": all teams in a batch come from one league, so league
+    # features can't separate in-batch negatives. "mixed": teams from any league.
+    batch_grouping: Literal["mixed", "league"] = "mixed"
+    # Weight of an adversarial league classifier on the retrieval vector, trained through a
+    # gradient-reversal layer (the encoder learns to make league unpredictable). 0 = off.
+    adv_league_weight: float = Field(default=0.0, ge=0)
     # Checkpoint selection metric (val split, outfield players).
     select_metric: str = "val/reid/match/outfield/teammates/mrr"
     # "auto" = bf16 on CUDA devices that support it, otherwise full precision.
@@ -155,6 +170,13 @@ class TrainConfig(_Frozen):
     @property
     def batch_size(self) -> int:
         return self.teams_per_batch * self.players_per_team * self.views_per_player
+
+
+class XCompConfig(_Frozen):
+    """Cross-competition re-ID: club gallery, national-team matches as queries."""
+
+    competitions: tuple[Competition, ...] = DEFAULT_XCOMP_COMPETITIONS
+    processed_name: str = "processed/xcomp"
 
 
 class WandbConfig(_Frozen):
@@ -199,6 +221,7 @@ class Config(BaseSettings):
     eval: EvalConfig = EvalConfig()
     model: ModelConfig = ModelConfig()
     train: TrainConfig = TrainConfig()
+    xcomp: XCompConfig = XCompConfig()
     wandb: WandbConfig = WandbConfig()
     profile: ProfileConfig = ProfileConfig()
 

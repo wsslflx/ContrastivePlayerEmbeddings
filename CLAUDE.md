@@ -17,6 +17,11 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
 - `make train` / `make evaluate` / `make report` – train (best checkpoint by val), score
   `best/` on val+test, print val and test tables over all runs (seeds grouped by `-s<N>`)
 - `make sweep` – `scripts/m2_sweep.sh`, M2 variant comparison on val (~25 min/run on MPS)
+- `make xcomp-prepare` – national-team tournaments (WWC 2023, Euro 2025) as test-only data
+  (club vocabulary, never trained on); `make xcomp` – cross-competition re-ID for `run_name`
+  + baseline, raw and LEACE league-erased (needs `wpe evaluate` first)
+- `make sweep-m3` – `scripts/m3_sweep.sh`, league-invariance variants (league-pure batches,
+  adversarial league head). Select on val + WWC 2023; Euro 2025 and club test are final-only
 - `make profile` – torch.profiler trace of a few training steps
 
 ## Conventions

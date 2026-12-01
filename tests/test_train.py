@@ -7,9 +7,9 @@ import pandas as pd
 import torch
 
 from women_player_embedding.config import Config
-from women_player_embedding.dataset import Batch, TokenStore, collate
+from women_player_embedding.dataset import Batch, SequenceDataset, TokenStore, collate
 from women_player_embedding.model import supcon_loss
-from women_player_embedding.train import build_model, evaluate_run, train
+from women_player_embedding.train import build_components, build_model, evaluate_run, train
 
 
 def test_smoke_train_evaluate_and_resume(
@@ -71,3 +71,22 @@ def test_overfits_single_batch(tiny_cfg: Config, store: TokenStore) -> None:
     floor = torch.log(n_pos[n_pos > 0].float()).mean().item()
     assert first is not None
     assert loss.item() - floor < 0.25 * (first - floor)
+
+
+def test_smoke_train_league_batches_and_adversary(
+    tiny_cfg: Config, store: TokenStore, metadata: pd.DataFrame
+) -> None:
+    tc = tiny_cfg.train.model_copy(
+        update={"batch_grouping": "league", "adv_league_weight": 0.5, "epochs": 1}
+    )
+    cfg = tiny_cfg.model_copy(update={"run_name": "adv", "train": tc})
+    c = build_components(cfg, store, metadata)
+    assert c.adversary is not None
+    leagues = metadata.set_index("player_id")["competition_name"]
+    dataset = c.train_loader.dataset
+    assert isinstance(dataset, SequenceDataset)
+    for batch in c.sampler:
+        pids = store.index["player_id"].to_numpy()[dataset.rows[batch]]
+        assert leagues.loc[pids].nunique() == 1
+    best = train(cfg, store, metadata)
+    assert math.isfinite(best[cfg.train.select_metric])

@@ -6,6 +6,8 @@ form one column. Two tables:
           training) and `<run>/baseline/metrics.json`
     test  for the final comparison only: `<run>/eval/test_metrics.json` (`wpe evaluate`) and
           the baseline. Variants are never selected on this table.
+    xcomp cross-competition re-ID (`<run>/xcomp/metrics.json`, `wpe xcomp`): national-team
+          queries against the club gallery, raw and league-erased, model and baseline.
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ import re
 from pathlib import Path
 
 import pandas as pd
+
+from women_player_embedding.crosscomp import SUMMARY as XCOMP_HEADLINE
 
 HEADLINE: dict[str, str] = {
     "match top1": "reid/match/outfield/all/top1",
@@ -49,9 +53,33 @@ def collect(output_dir: Path, split: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def summarize(df: pd.DataFrame) -> pd.DataFrame:
+def collect_xcomp(output_dir: Path) -> pd.DataFrame:
+    """One row per run x method x (raw | erased). The baseline repeats in every run."""
+    rows = []
+    for path in sorted(output_dir.glob("*/xcomp/metrics.json")):
+        run = path.parent.parent.name
+        m = json.loads(path.read_text())
+        for method in sorted({k.split("/")[0] for k in m}):
+            for tag in ("raw", "erased"):
+                # model runs also score the default baseline; baseline-only runs keep their name
+                name = (
+                    re.sub(r"-s\d+$", "", run)
+                    if method == "model" or "model" not in {k.split("/")[0] for k in m}
+                    else "default"
+                )
+                row = {"group": f"{method}:{name}/{tag}", "run": run}
+                row |= {c: m.get(f"{method}/{tag}/{k}") for c, k in XCOMP_HEADLINE.items()}
+                rows.append(row)
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return df
+    base = df["group"].str.startswith("baseline:")
+    return pd.concat([df[~base], df[base].drop_duplicates("group")])  # baseline once
+
+
+def summarize(df: pd.DataFrame, cols: list[str] | None = None) -> pd.DataFrame:
     """mean +- std per group (std omitted for single runs)."""
-    cols = list(HEADLINE)
+    cols = cols or list(HEADLINE)
     out = {}
     for group, g in df.groupby("group", sort=True):
         cells = {"n_runs": str(len(g))}
@@ -75,3 +103,10 @@ def print_report(output_dir: Path) -> None:
             continue
         with pd.option_context("display.width", 250, "display.max_columns", 50):
             print(summarize(df).to_string())
+    df = collect_xcomp(output_dir)
+    print("\n=== xcomp (national-team queries, outfield) ===")
+    if df.empty:
+        print(f"No runs with xcomp metrics under {output_dir} (run `wpe xcomp`)")
+        return
+    with pd.option_context("display.width", 250, "display.max_columns", 50):
+        print(summarize(df, list(XCOMP_HEADLINE)).to_string())

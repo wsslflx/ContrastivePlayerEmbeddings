@@ -227,6 +227,9 @@ class TeamBatchSampler(Sampler[list[int]]):
     Eligible (team, player) pairs have at least V samples with that team. Teams with fewer
     than 2 eligible players are skipped; teams with fewer than K contribute what they have.
     The epoch length is chosen so that roughly every sample is seen once per epoch.
+
+    With `cfg.batch_grouping == "league"` each batch first draws a league (weighted by its
+    number of eligible teams) and then takes all its teams from that league (`team_league`).
     """
 
     def __init__(
@@ -235,6 +238,7 @@ class TeamBatchSampler(Sampler[list[int]]):
         players: np.ndarray,
         cfg: TrainConfig,
         seed: int,
+        team_league: dict[int, str] | None = None,
     ) -> None:
         self.cfg = cfg
         self.seed = seed
@@ -252,6 +256,21 @@ class TeamBatchSampler(Sampler[list[int]]):
         self.teams = np.array(sorted(self.groups))
         n_samples = sum(len(ix) for ps in self.groups.values() for ix in ps.values())
         self.n_batches = max(1, n_samples // cfg.batch_size)
+        # Team pools a batch is drawn from: one per league, or a single pool of all teams.
+        if cfg.batch_grouping == "league":
+            if team_league is None:
+                raise ValueError("batch_grouping='league' needs team_league")
+            missing = [int(t) for t in self.teams if int(t) not in team_league]
+            if missing:
+                raise ValueError(f"No league for teams {missing[:5]}")
+            by_league: dict[str, list[int]] = {}
+            for t in self.teams.tolist():
+                by_league.setdefault(team_league[t], []).append(t)
+            self.pools = [np.array(ts) for _, ts in sorted(by_league.items())]
+        else:
+            self.pools = [self.teams]
+        sizes = np.array([len(p) for p in self.pools], dtype=float)
+        self.pool_probs = sizes / sizes.sum()
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = epoch
@@ -263,9 +282,12 @@ class TeamBatchSampler(Sampler[list[int]]):
         rng = np.random.default_rng(self.seed * 10_007 + self.epoch)
         cfg = self.cfg
         for _ in range(self.n_batches):
-            n_t = min(cfg.teams_per_batch, len(self.teams))
+            # Draw a pool only when there are several: keeps "mixed" batches identical to M2.
+            k = rng.choice(len(self.pools), p=self.pool_probs) if len(self.pools) > 1 else 0
+            pool = self.pools[k]
+            n_t = min(cfg.teams_per_batch, len(pool))
             batch: list[int] = []
-            for t in rng.choice(self.teams, size=n_t, replace=False):
+            for t in rng.choice(pool, size=n_t, replace=False):
                 players = self.groups[int(t)]
                 ids = np.array(sorted(players))
                 chosen = rng.choice(ids, size=min(cfg.players_per_team, len(ids)), replace=False)
