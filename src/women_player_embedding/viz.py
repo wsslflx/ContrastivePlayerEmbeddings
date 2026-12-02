@@ -29,6 +29,7 @@ from women_player_embedding.config import Config
 from women_player_embedding.dataset import TokenStore
 from women_player_embedding.evaluate import EmbeddingTable, aggregate, l2_normalize
 from women_player_embedding.features import POSITION_GROUP_ORDER
+from women_player_embedding.stats import STATS, player_stats
 from women_player_embedding.train import embed_rows, load_best, run_dir
 
 log = logging.getLogger(__name__)
@@ -105,6 +106,23 @@ def space_payload(name: str, label: str, x: np.ndarray) -> dict[str, Any]:
     )
 
 
+def _rows(df: pd.DataFrame, decimals: int) -> list[list[float | None]]:
+    """Rounded rows with NaN -> None (JSON null)."""
+    arr = df.to_numpy(dtype=float).round(decimals)
+    return [[None if np.isnan(v) else float(v) for v in row] for row in arr]
+
+
+def stats_payload(cfg: Config, players: pd.DataFrame) -> dict[str, Any]:
+    values, pct, heat = player_stats(cfg, players)
+    return {
+        "defs": [{"key": s.key, "label": s.label, "group": s.group, "fmt": s.fmt} for s in STATS],
+        "values": _rows(values, 2),
+        "pct": _rows(pct, 0),
+        "heat": _rows(heat, 3),
+        "grid": [cfg.baseline.grid_x, cfg.baseline.grid_y],
+    }
+
+
 def build_viz(cfg: Config, out: Path | None = None) -> Path:
     meta = pd.read_parquet(cfg.data.features_dir / "player_metadata.parquet")
     players = population(meta, cfg.eval.min_gallery_minutes)
@@ -138,6 +156,7 @@ def build_viz(cfg: Config, out: Path | None = None) -> Path:
             for r in players.to_dict("records")
         ],
         "spaces": spaces,
+        "stats": stats_payload(cfg, players),
     }
     out = out or cfg.train.output_dir / "viz" / "player_space.html"
     out.parent.mkdir(parents=True, exist_ok=True)

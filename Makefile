@@ -1,4 +1,4 @@
-.PHONY: setup check test test-all data features baseline baseline-ablations train evaluate report sweep viz profile sweep-m3 xcomp-prepare xcomp
+.PHONY: export setup check test test-all data features baseline baseline-ablations train evaluate report sweep viz profile sweep-m3 xcomp-prepare xcomp
 
 CONFIG ?= configs/default.yaml
 
@@ -53,6 +53,9 @@ sweep:
 
 viz:  # outputs/viz/player_space.html for run_name (e.g. WPE_RUN_NAME=m2-default make viz)
 	uv run wpe viz --config $(CONFIG)
+
+export:  # player index + Parquet export from export.model_run -> outputs/export
+	uv run wpe export --config $(CONFIG)
 
 profile:
 	uv run wpe profile --config $(CONFIG)

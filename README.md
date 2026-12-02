@@ -14,10 +14,12 @@ freeze frames).
 make setup          # uv sync + git hooks
 make data           # download raw JSON (cached), build Parquet tables + features
 make baseline       # fit + evaluate the aggregated-stats baseline
-make viz            # interactive map of the embedding spaces -> outputs/viz/player_space.html
+make viz            # interactive map (neighbours + season stats per player) -> outputs/viz/player_space.html
 make test           # fast test suite (what CI runs)
 make train          # train the event Transformer (best checkpoint selected on val)
 make evaluate       # score the best checkpoint on val + test
+make export         # player index + Parquet export -> outputs/export/
+uv run wpe similar "Aitana Bonmatí" -k 10 --league WSL --exclude-same-team
 ```
 
 Optional: `wandb login`, or set `WANDB_MODE=offline|disabled` (see `.env.example`).
@@ -81,10 +83,100 @@ carries less club/league identity. The pre-head 128-d vector has a higher league
 (≈ 0.52), which is why retrieval uses the post-head vector. Goalkeepers are scored separately
 (match top-1 0.161 ± 0.021 vs. 0.089 for the baseline).
 
+## M3: league invariance (cross-competition test)
+
+**Cross-competition re-ID.** Club profiles form the gallery. The queries are the same players'
+matches for their national team at the Women's World Cup 2023 (205 gallery players) and Euro
+2025 (141), with different teammates, tactics, opponents and competition. These tournaments
+are test data only: they use the club vocabulary and are never trained on (`make
+xcomp-prepare`, `make xcomp`). The *squad* scope ranks only among compatriots, so league
+identity can't help. Variants were selected on val + WWC 2023; Euro 2025 is the held-out test.
+
+| outfield, MRR | baseline (per-90) | model (m2-final, 3 seeds) |
+|---|---|---|
+| national-team match, all players | 0.095 | **0.168 ± 0.004** |
+| national-team match, compatriots only | 0.643 | **0.782 ± 0.002** |
+| same players, club test match | 0.192 | **0.285 ± 0.013** |
+
+The model transfers across competitions about 1.8× better than the baseline, but context
+still matters. The same players are found much less reliably from national-team matches
+(0.17 vs. 0.29). Both tournaments drop equally, so the cause is the change of team and role,
+not the time gap.
+
+**Removing league information doesn't help.** Three interventions were tried (single seed
+each, compared with m2-final's 3-seed mean ± std):
+
+| variant | val teammates MRR | val league probe | val same-league NN | WWC23 match MRR | WWC23 squad MRR |
+|---|---|---|---|---|---|
+| m2-final | 0.849 ± 0.002 | 0.418 ± 0.018 | 0.247 | 0.170 ± 0.005 | 0.809 ± 0.002 |
+| post-hoc LEACE league erasure (on m2-final)¹ | 0.814 ± 0.003 | 0.177 ± 0.006 | 0.231 | 0.158 ± 0.005 | 0.791 ± 0.010 |
+| adversarial league head, λ = 0.1 / 0.3 | 0.852 / 0.851 | 0.410 / 0.406 | 0.249 / 0.248 | 0.171 / 0.170 | 0.806 / 0.805 |
+| league-pure batches | 0.845 | 0.382 | 0.232 | 0.170 | 0.803 |
+| league-pure batches + adversary 0.1 | 0.844 | 0.382 | 0.232 | 0.169 | 0.802 |
+
+¹ Erasure is scored by `wpe xcomp`, whose club columns use the test split (raw m2-final on
+test: 0.834 / 0.419 / 0.247), so compare that row with the raw test values.
+
+- **Erasure** removes the linearly decodable league signal (probe 0.42 → 0.18) but lowers every
+  re-ID score. That signal is mostly real player information.
+- **The adversary** stayed at chance throughout training (cross-entropy ≈ ln 5): the league
+  can hardly be read from a single match, so there was nothing to remove. The probe still finds
+  it in season profiles because averaging many matches cancels the per-match noise.
+- **League-pure batches** make neighbour lists slightly more cross-league (same-league NN
+  0.247 → 0.232, random 0.207) at a small cost to identity and position. They are kept as an
+  option (`WPE_TRAIN__BATCH_GROUPING=league`), not as the default.
+
+The gap between club and national-team re-ID is therefore driven by role and team context, not
+by league identity. m2-final stays the production model.
+
+## M4: player index and similarity search
+
+`make export` (`wpe export`) embeds every player with ≥ 450 club minutes (1,120 players) using
+the `export.model_run` checkpoint (`m2-final-s0`, the best of the three final seeds on val). A
+player's vector is the minutes-weighted mean of her normalised player-match embeddings over
+all club matches. Outputs in `outputs/export/`:
+
+| file | content |
+|---|---|
+| `players.parquet` | `player_id` (StatsBomb id, stable join key), name, team, league, position group / main position, preferred foot, minutes, matches, set-piece rates, `embedding` (64 × float32, L2-normalised) |
+| `player_style_stats.parquet` | 104 interpretable style features per player (pass/carry/shot mix, possession-adjusted volumes, touch and defensive heatmap shares), for explaining *why* players are similar |
+| `player_season_stats.parquet` | readable season stats (goals, npxG, passes, progressive passes/carries, distance carried, pressures, tackles, aerials, ... per 90 or success rate) plus `<stat>_pct` percentiles within the position group |
+| `manifest.json` | model run, git commit, dimension, sizes, attribution |
+
+Search (cosine, exact over all players):
+
+```bash
+uv run wpe similar "Aitana Bonmatí"                       # names: accents/case ignored, parts ok
+uv run wpe similar bonmati -k 5 --league WSL --league NWSL  # aliases: WSL, FBL/Bundesliga, Serie A, Liga F, NWSL
+uv run wpe similar 15284 --position CM --position AM --foot right --min-minutes 900 --exclude-same-team
+```
+
+```python
+from women_player_embedding.index import similar_players
+
+similar_players("Aitana Bonmatí", k=10, filters={"leagues": ["WSL"], "positions": ["CM", "AM"]})
+```
+
+Filters apply to the candidates: `leagues`, `teams` (word-start matches), `positions` (GK CB FB
+DM CM AM W CF), `foot`, `min_minutes`, `exclude_same_team`.
+
+**Known bias: preferred foot.** For left-footed players, 94 % of the 10 nearest neighbours are
+also left-footed (random: 14 %), more than position agreement (79 %, random 14 %). Every pass
+carries a body-part token, and left-footers mostly play on the left, so foot and side reinforce
+each other. Filter by foot explicitly when that matters; a foot/side-agnostic variant is an
+open follow-up.
+
 ## Data source and licence
+
+<!-- StatsBomb logo (required by licence §1.4): download it from https://statsbomb.com/media-pack/,
+     save it as docs/statsbomb-logo.png and uncomment the next line.
+<img src="docs/statsbomb-logo.png" alt="StatsBomb" height="40">
+-->
+
 
 Data provided by [StatsBomb](https://github.com/statsbomb/open-data) under the
 [StatsBomb Public Data User Agreement](https://github.com/statsbomb/open-data/blob/master/LICENSE.pdf).
 Data and analysis are for non-commercial research use. The data itself must not be
 redistributed (it is not in this repository), and any published analysis must credit
-StatsBomb with their logo.
+StatsBomb with their logo. The same applies to everything under `outputs/` (visualisation,
+export): it is derived from the data, so keep it local.

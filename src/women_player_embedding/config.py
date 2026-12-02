@@ -179,6 +179,17 @@ class XCompConfig(_Frozen):
     processed_name: str = "processed/xcomp"
 
 
+class ExportConfig(_Frozen):
+    """Player index + Parquet export (M4) for similarity search and the GraphRAG part."""
+
+    # Checkpoint the index is built from (outputs/<model_run>/best). m2-final-s0 has the best
+    # val score of the three final seeds; M3 variants did not beat it.
+    model_run: str = "m2-final-s0"
+    # Players need this many club minutes (all splits) to be in the index.
+    min_minutes: float = Field(default=450.0, ge=0)
+    output_dir: Path = Path("outputs/export")
+
+
 class WandbConfig(_Frozen):
     project: str = "women-player-embedding"
     entity: str | None = None
@@ -222,6 +233,7 @@ class Config(BaseSettings):
     model: ModelConfig = ModelConfig()
     train: TrainConfig = TrainConfig()
     xcomp: XCompConfig = XCompConfig()
+    export: ExportConfig = ExportConfig()
     wandb: WandbConfig = WandbConfig()
     profile: ProfileConfig = ProfileConfig()
 

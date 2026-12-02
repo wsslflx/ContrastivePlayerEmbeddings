@@ -22,13 +22,17 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
   + baseline, raw and LEACE league-erased (needs `wpe evaluate` first)
 - `make sweep-m3` – `scripts/m3_sweep.sh`, league-invariance variants (league-pure batches,
   adversarial league head). Select on val + WWC 2023; Euro 2025 and club test are final-only
+- `make export` – player index + Parquet export (`outputs/export/`: players.parquet with
+  `embedding`, player_style_stats.parquet, manifest.json) from `export.model_run`;
+  `uv run wpe similar "<name>" -k 10 --league WSL ...` / `index.similar_players(...)` to search
 - `make profile` – torch.profiler trace of a few training steps
 
 ## Conventions
 - **Config**: every hyperparameter/path lives in `src/women_player_embedding/config.py`
   (pydantic, `extra="forbid"`, `frozen=True`). Load via `load_config(yaml)`; env vars
   `WPE_SECTION__KEY` take priority over the YAML (e.g. `WPE_RUN_NAME=x`). No loose dicts or
-  new argparse flags; add a config field instead.
+  new argparse flags; add a config field instead. Exception: the query options of `wpe similar`
+  (inputs of one search, validated by `index.SimilarFilters`).
 - **Tensors**: annotate tensor args/returns with jaxtyping shapes, reusing the dim names in
   `model.py` (`batch seq field feat model embed`). Single-dim strings need a leading space
   (`Int[Tensor, " seq"]`) to keep ruff F821 quiet. Runtime checks are on in tests

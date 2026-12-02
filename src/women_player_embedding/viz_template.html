@@ -100,6 +100,42 @@ tbody tr { cursor: pointer; }
 tbody tr:hover { background: var(--accent-wash); }
 td .meta { color: var(--text-muted); font-size: 12px; }
 .overlap { margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+.panel .tabs { margin: 0 0 12px; }
+.stat-group h3 {
+  font-size: 12px; font-weight: 600; color: var(--text-muted); margin: 14px 0 4px;
+  text-transform: uppercase; letter-spacing: 0.04em;
+}
+.stat {
+  display: grid; grid-template-columns: minmax(0, 1fr) 58px 64px 26px; gap: 8px;
+  align-items: center; padding: 3px 0; font-size: 13px;
+}
+.stat .val, .stat .pc { text-align: right; font-variant-numeric: tabular-nums; }
+.stat .pc { color: var(--text-muted); font-size: 12px; }
+.bar { height: 6px; border-radius: 3px; background: var(--gridline); overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--series-1); border-radius: 3px; }
+.pitch { margin: 2px 0 4px; }
+.pitch svg { display: block; width: 100%; height: auto; }
+.pitch .cap { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted); }
+.fine { font-size: 12px; color: var(--text-muted); margin: 12px 0 0; }
+.cmp-pick { display: flex; flex-direction: column; gap: 4px; margin: 0 0 12px; }
+.cmp-pick > span { font-size: 12px; color: var(--text-muted); }
+.cmp-pick select { width: 100%; }
+button.cmp {
+  font: inherit; font-size: 13px; line-height: 1; padding: 4px 7px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-secondary);
+}
+button.cmp:hover { background: var(--accent-wash); color: var(--text-primary); }
+.legend2 { display: flex; flex-direction: column; gap: 2px; margin: 0 0 10px; font-size: 13px; }
+.legend2 span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.pitches { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pitches .cap { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stat.two { grid-template-columns: minmax(0, 1fr) 50px 50px 60px; }
+.stat.two .val.b { color: var(--text-secondary); }
+.bars2 { display: flex; flex-direction: column; gap: 2px; }
+.bars2 .bar { height: 4px; }
+.bars2 .bar.b > i { background: var(--series-2); }
+.stat-head { font-size: 12px; color: var(--text-muted); }
 footer { margin-top: 16px; font-size: 12px; color: var(--text-muted); }
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
@@ -160,7 +196,11 @@ const VIEWS = [
   { key: "pca3", label: "PCA 3D" },
 ];
 const nameIndex = new Map(P.map((p, i) => [`${p.name} (${p.team})`, i]));
-const state = { space: DATA.spaces[0].key, view: "umap2", colour: "line", highlight: null, selected: null };
+const state = { space: DATA.spaces[0].key, view: "umap2", colour: "line", highlight: null, selected: null,
+                tab: "nn", compare: null };
+const TABS = [{ key: "nn", label: "Similar players" }, { key: "stats", label: "Season stats" }];
+const ST = DATA.stats;
+const posCount = P.reduce((m, p) => m.set(p.pos, (m.get(p.pos) || 0) + 1), new Map());
 
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const space = () => DATA.spaces.find((s) => s.key === state.space);
@@ -277,16 +317,21 @@ function render() {
       traces.push({ type: "scatter", mode: "lines", x: lx, y: ly, hoverinfo: "skip", showlegend: false,
                     line: { color: muted, width: 1 } });
     }
-    const ring = (idx, size, width, name, labels) => {
+    const ring = (idx, size, width, name, labels, color = ink) => {
       const t = { name, x: pick(idx, 0), y: pick(idx, 1), customdata: idx, text: idx.map(hover),
                   hovertemplate: "%{text}<extra></extra>", mode: labels ? "markers+text" : "markers",
                   textposition: "top center", textfont: { color: ink, size: 12 },
-                  marker: { size, color: "rgba(0,0,0,0)", line: { color: ink, width } } };
+                  marker: { size, color: "rgba(0,0,0,0)", line: { color, width } } };
       if (labels) t.texttemplate = labels;
       return is3d ? { ...t, type: "scatter3d", z: pick(idx, 2) } : { ...t, type: "scatter" };
     };
     traces.push(ring(nn, is3d ? 7 : 13, 2, "10 nearest (full space)", null));
     traces.push(ring([s], is3d ? 10 : 18, 3, P[s].name, P[s].name));
+    const c = state.compare;
+    if (c !== null && c !== s && state.tab === "stats") {
+      const cr = ring([c], is3d ? 10 : 18, 3, `Compared: ${P[c].name}`, P[c].name, css("--series-2"));
+      traces.push({ ...cr, textposition: "bottom center" });  // keeps the two labels apart
+    }
   }
   const [tx, ty, tz] = axisTitles(sp);
   const axis = (title) => ({ title: { text: title, font: { color: muted, size: 12 } }, showticklabels: false,
@@ -323,14 +368,51 @@ function renderPanel() {
   const el = document.getElementById("panel");
   if (state.selected === null) {
     el.innerHTML = `<h2>Nearest neighbours</h2><p class="empty">Click a point or search for a player to list the
-      10 most similar players in the selected embedding.</p>`;
+      10 most similar players in the selected embedding and her season stats.</p>`;
     return;
   }
-  const sp = space(), s = state.selected, p = P[s];
+  const s = state.selected, p = P[s];
+  el.innerHTML = `<h2>${esc(p.name)}</h2>
+    <p class="sub">${esc(p.team)} · ${esc(p.league)}<br>${esc(p.position)} · ${p.foot} foot · ${p.minutes.toLocaleString()} min</p>
+    <div class="seg tabs" id="tab-seg"></div><div id="tab-body"></div>`;
+  const seg = el.querySelector("#tab-seg");
+  for (const tab of TABS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = tab.label;
+    b.setAttribute("aria-pressed", String(state.tab === tab.key));
+    b.onclick = () => { state.tab = tab.key; writeHash(); render(); };
+    seg.appendChild(b);
+  }
+  const body = el.querySelector("#tab-body");
+  if (state.tab === "stats" && ST) {
+    body.innerHTML = comparePicker(s) +
+      (state.compare !== null && state.compare !== s ? compareHtml(s, state.compare) : statsHtml(s));
+  }
+  else body.innerHTML = neighboursHtml(s);
+  body.querySelectorAll("tbody tr").forEach((tr) => { tr.onclick = () => select(Number(tr.dataset.i)); });
+  body.querySelectorAll("button.cmp").forEach((b) => {
+    b.onclick = (ev) => { ev.stopPropagation(); compareWith(Number(b.dataset.c)); };
+  });
+  const pick = body.querySelector("#cmp");
+  if (pick) pick.onchange = () => compareWith(pick.value === "" ? null : Number(pick.value));
+}
+
+function compareWith(j) {
+  state.compare = j;
+  state.tab = "stats";
+  writeHash();
+  render();  // also draws the comparison ring on the map
+}
+
+function neighboursHtml(s) {
+  const sp = space();
   const rows = sp.nn[s].map((j, r) => {
     const q = P[j];
     return `<tr data-i="${j}"><td class="num">${r + 1}</td><td>${esc(q.name)}<div class="meta">${esc(q.team)} · ${esc(q.league)} · ${q.pos}</div></td>
-      <td class="num">${sp.sims[s][r].toFixed(3)}</td></tr>`;
+      <td class="num">${sp.sims[s][r].toFixed(3)}</td>
+      <td class="num"><button type="button" class="cmp" data-c="${j}" title="Compare season stats with ${esc(q.name)}"
+        aria-label="Compare with ${esc(q.name)}">⇄</button></td></tr>`;
   }).join("");
   let overlap = "";
   if (DATA.spaces.length > 1) {
@@ -338,32 +420,129 @@ function renderPanel() {
     const shared = sp.nn[s].filter((j) => other.nn[s].includes(j)).length;
     overlap = `<div class="overlap">${shared} of 10 also appear in the ${esc(other.label)} top 10.</div>`;
   }
-  el.innerHTML = `<h2>${esc(p.name)}</h2>
-    <p class="sub">${esc(p.team)} · ${esc(p.league)}<br>${esc(p.position)} · ${p.foot} foot · ${p.minutes.toLocaleString()} min</p>
-    <table><thead><tr><th class="num">#</th><th>Most similar (${esc(sp.label)})</th><th class="num">cosine</th></tr></thead>
+  return `<table><thead><tr><th class="num">#</th><th>Most similar (${esc(sp.label)})</th><th class="num">cosine</th><th></th></tr></thead>
     <tbody>${rows}</tbody></table>${overlap}`;
-  el.querySelectorAll("tbody tr").forEach((tr) => { tr.onclick = () => select(Number(tr.dataset.i)); });
+}
+
+function fmtStat(v, fmt) {
+  if (v === null || v === undefined) return "–";
+  if (fmt === "pct") return `${Math.round(v)}%`;
+  if (fmt === "m") return `${Math.round(v)} m`;
+  return v >= 10 ? v.toFixed(1) : v.toFixed(2);
+}
+
+// Touch map: share of open-play touches per cell, attacking left to right, left touchline on top
+// (StatsBomb orientation). One hue, light -> dark by share (sequential).
+function pitchSvg(cells, hue = "--series-1", scaleMax = null, caption = null) {
+  const [gx, gy] = ST.grid, w = 120 / gx, h = 80 / gy, max = scaleMax || Math.max(...cells, 1e-9);
+  let rects = "";
+  for (let ix = 0; ix < gx; ix++) {
+    for (let iy = 0; iy < gy; iy++) {
+      const v = cells[ix * gy + iy];
+      rects += `<rect x="${ix * w}" y="${iy * h}" width="${w}" height="${h}" fill="var(${hue})"
+        fill-opacity="${(0.04 + 0.86 * v / max).toFixed(3)}"><title>${Math.round(v * 100)}% of touches</title></rect>`;
+    }
+  }
+  const line = 'fill="none" stroke="var(--text-muted)" stroke-width="0.5"';
+  return `<div class="pitch"><svg viewBox="-1 -1 122 82" role="img" aria-label="Touch map">
+    ${rects}
+    <rect x="0" y="0" width="120" height="80" ${line}/><line x1="60" y1="0" x2="60" y2="80" ${line.replace('fill="none" ', "")}/>
+    <circle cx="60" cy="40" r="10" ${line}/><rect x="0" y="18" width="18" height="44" ${line}/>
+    <rect x="102" y="18" width="18" height="44" ${line}/></svg>
+    <div class="cap">${caption === null ? "<span>Touch map · left flank on top</span><span>attacking →</span>" : caption}</div></div>`;
+}
+
+function comparePicker(s) {
+  const nn = space().nn[s];
+  const ids = state.compare !== null && !nn.includes(state.compare) && state.compare !== s ? [state.compare, ...nn] : nn;
+  const opts = ids.map((j) => `<option value="${j}" ${j === state.compare ? "selected" : ""}>${esc(P[j].name)} · ${esc(P[j].team)}</option>`).join("");
+  return `<label class="cmp-pick"><span>Compare with (10 most similar)</span>
+    <select id="cmp"><option value="">Nobody: show ${esc(P[s].name)} only</option>${opts}</select></label>`;
+}
+
+// Two players: blue = selected, orange = comparison. Values side by side; each bar is the
+// player's percentile within her own position group.
+function compareHtml(a, b) {
+  const pa = P[a], pb = P[b], va = ST.values[a], vb = ST.values[b], qa = ST.pct[a], qb = ST.pct[b];
+  const short = (p) => esc(p.name.split(" ").slice(0, 2).join(" "));
+  const max = Math.max(...ST.heat[a], ...ST.heat[b], 1e-9);  // one colour scale for both maps
+  let html = `<div class="legend2">
+      <span><i class="sw" style="background:var(--series-1)"></i>${esc(pa.name)} · ${pa.pos} · ${pa.minutes.toLocaleString()} min</span>
+      <span><i class="sw" style="background:var(--series-2)"></i>${esc(pb.name)} · ${pb.pos} · ${pb.minutes.toLocaleString()} min</span>
+    </div>
+    <div class="pitches">${pitchSvg(ST.heat[a], "--series-1", max, `<span class="cap">${short(pa)}</span>`)}
+      ${pitchSvg(ST.heat[b], "--series-2", max, `<span class="cap">${short(pb)}</span>`)}</div>`;
+  let current = null;
+  ST.defs.forEach((d, k) => {
+    if (d.group !== current) {
+      html += `${current === null ? "" : "</div>"}<div class="stat-group"><h3>${esc(d.group)}</h3>`;
+      if (current === null) {
+        const sw = (v) => `<i class="sw" style="background:var(${v});display:inline-block;width:8px;height:8px;margin-right:3px"></i>`;
+        html += `<div class="stat two stat-head"><span></span><span class="val">${sw("--series-1")}${short(pa)}</span>
+          <span class="val">${sw("--series-2")}${short(pb)}</span><span class="val">pctl</span></div>`;
+      }
+      current = d.group;
+    }
+    const bar = (q, cls) => `<span class="bar ${cls}">${q === null ? "" : `<i style="width:${Math.max(2, q)}%"></i>`}</span>`;
+    const tip = `${pa.name}: ${qa[k] === null ? "n/a" : `percentile ${Math.round(qa[k])}`} · ` +
+                `${pb.name}: ${qb[k] === null ? "n/a" : `percentile ${Math.round(qb[k])}`}`;
+    html += `<div class="stat two" title="${esc(tip)}"><span>${esc(d.label)}</span>
+      <span class="val">${fmtStat(va[k], d.fmt)}</span><span class="val b">${fmtStat(vb[k], d.fmt)}</span>
+      <span class="bars2">${bar(qa[k], "a")}${bar(qb[k], "b")}</span></div>`;
+  });
+  html += "</div>";
+  const same = pa.pos === pb.pos;
+  return html + `<p class="fine">Per 90 minutes over all club matches. Bars: each player's percentile within
+    ${same ? `the ${esc((POS_NAMES[pa.pos] || pa.pos).toLowerCase())}` : "her own position group (they differ)"};
+    the touch maps share one colour scale. Event data has no running distance.</p>`;
+}
+
+function statsHtml(s) {
+  const p = P[s], vals = ST.values[s], pcts = ST.pct[s];
+  const groupOf = POS_NAMES[p.pos] || p.pos, n = posCount.get(p.pos) || 0;
+  let html = pitchSvg(ST.heat[s]), current = null;
+  ST.defs.forEach((d, k) => {
+    if (d.group !== current) {
+      html += `${current === null ? "" : "</div>"}<div class="stat-group"><h3>${esc(d.group)}</h3>`;
+      current = d.group;
+    }
+    const pc = pcts[k];
+    const tip = pc === null ? "Too few attempts for a rate" : `Percentile ${Math.round(pc)} among ${n} ${groupOf.toLowerCase()}`;
+    html += `<div class="stat" title="${esc(tip)}"><span>${esc(d.label)}</span>
+      <span class="val">${fmtStat(vals[k], d.fmt)}</span>
+      <span class="bar">${pc === null ? "" : `<i style="width:${Math.max(2, pc)}%"></i>`}</span>
+      <span class="pc">${pc === null ? "" : Math.round(pc)}</span></div>`;
+  });
+  html += "</div>";
+  return html + `<p class="fine">Per 90 minutes over all club matches (rates: share of attempts, ≥ 10 needed).
+    Bars: percentile among the ${n} ${esc(groupOf.toLowerCase())} in this map. Event data has no running
+    distance; “distance carried” is with the ball.</p>`;
 }
 
 function select(i) {
+  if (i !== state.selected) state.compare = null;
   state.selected = i;
   document.getElementById("search").value = `${P[i].name} (${P[i].team})`;
   writeHash();
   render();
 }
 
-// Deep links: #player=<statsbomb id>&space=model|baseline&view=umap2|pca2|pca3&colour=line|foot
+// Deep links: #player=<statsbomb id>&space=model|baseline&view=umap2|pca2|pca3&colour=line|foot&tab=nn|stats&compare=<id>
 function writeHash() {
-  const h = new URLSearchParams({ space: state.space, view: state.view, colour: state.colour });
+  const h = new URLSearchParams({ space: state.space, view: state.view, colour: state.colour, tab: state.tab });
   if (state.selected !== null) h.set("player", P[state.selected].id);
+  if (state.compare !== null) h.set("compare", P[state.compare].id);
   history.replaceState(null, "", `#${h}`);
 }
 function readHash() {
   const h = new URLSearchParams(location.hash.slice(1));
   if (DATA.spaces.some((s) => s.key === h.get("space"))) state.space = h.get("space");
   if (VIEWS.some((v) => v.key === h.get("view"))) state.view = h.get("view");
+  if (TABS.some((t) => t.key === h.get("tab"))) state.tab = h.get("tab");
   if (["line", "foot"].includes(h.get("colour"))) { state.colour = h.get("colour"); colourSel.value = state.colour; }
   const i = P.findIndex((p) => String(p.id) === h.get("player"));
+  const c = P.findIndex((p) => String(p.id) === h.get("compare"));
+  if (c >= 0 && c !== i) state.compare = c;
   if (i >= 0) { state.selected = i; document.getElementById("search").value = `${P[i].name} (${P[i].team})`; }
   segmented(document.getElementById("space-seg"), DATA.spaces, "space");
   segmented(document.getElementById("view-seg"), VIEWS, "view");

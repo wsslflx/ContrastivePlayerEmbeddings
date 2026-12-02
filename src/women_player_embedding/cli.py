@@ -5,7 +5,8 @@ baseline (fit + evaluate the stats baseline), train, evaluate (best checkpoint o
 `run_name` on val + test), report (table over all runs in the output dir),
 viz (interactive HTML map of the embedding spaces for `run_name`), profile,
 xcomp-prepare (national-team tournaments as test data), xcomp (cross-competition re-ID for
-`run_name` + baseline, raw and league-erased).
+`run_name` + baseline, raw and league-erased), export (player index + Parquet export from
+`export.model_run`), similar (players who play like X, see `wpe similar --help`).
 
 Secrets such as WANDB_API_KEY are read from `.env` (see `.env.example`).
 
@@ -37,14 +38,37 @@ COMMANDS = (
     "profile",
     "xcomp-prepare",
     "xcomp",
+    "export",
+    "similar",
 )
+
+
+def similar_parser() -> argparse.ArgumentParser:
+    """Query options of `wpe similar`: inputs of one search, not settings (no config)."""
+    p = argparse.ArgumentParser(prog="wpe similar", description="Players who play like X.")
+    p.add_argument("player", help="name (accents/case ignored, parts ok) or StatsBomb player id")
+    p.add_argument("-k", type=int, default=10, help="number of results (default 10)")
+    p.add_argument("--league", action="append", default=[], help="repeatable, substring")
+    p.add_argument("--team", action="append", default=[], help="repeatable, substring")
+    p.add_argument(
+        "--position",
+        action="append",
+        default=[],
+        help="position group, repeatable: GK CB FB DM CM AM W CF",
+    )
+    p.add_argument("--foot", choices=["left", "right"])
+    p.add_argument("--min-minutes", type=float, default=0.0)
+    p.add_argument("--exclude-same-team", action="store_true")
+    return p
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="wpe", description=__doc__)
     parser.add_argument("command", choices=COMMANDS)
     parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
-    args = parser.parse_args(argv)
+    args, rest = parser.parse_known_args(argv)
+    if rest and args.command != "similar":
+        parser.error(f"unrecognized arguments: {' '.join(rest)}")
 
     from dotenv import load_dotenv
 
@@ -103,6 +127,32 @@ def main(argv: list[str] | None = None) -> None:
         from women_player_embedding.crosscomp import run_xcomp
 
         run_xcomp(cfg)
+    if args.command == "export":
+        from women_player_embedding.index import build_export
+
+        build_export(cfg)
+    if args.command == "similar":
+        from women_player_embedding.index import (
+            PlayerIndex,
+            PlayerNotFound,
+            SimilarFilters,
+            format_result,
+        )
+
+        q = similar_parser().parse_args(rest)
+        filters = SimilarFilters(
+            leagues=tuple(q.league),
+            teams=tuple(q.team),
+            positions=tuple(p.upper() for p in q.position),
+            foot=q.foot,
+            min_minutes=q.min_minutes,
+            exclude_same_team=q.exclude_same_team,
+        )
+        try:
+            player, result = PlayerIndex.load(cfg.export.output_dir).similar(q.player, q.k, filters)
+        except PlayerNotFound as err:
+            raise SystemExit(str(err)) from None
+        print(format_result(player, result))
     if args.command == "profile":
         from women_player_embedding.profile import run_profile
 
