@@ -308,31 +308,30 @@ function render() {
     traces.push(is3d ? { ...base, type: "scatter3d", mode: "markers", z: pts.map((i) => coords[i][2]) }
                      : { ...base, type: "scatter", mode: "markers" });
   }
-  if (state.selected !== null) {
-    const s = state.selected, nn = sp.nn[s];
-    const pick = (idx, d) => idx.map((i) => coords[i][d]);
-    if (!is3d) {
-      const lx = [], ly = [];
-      for (const j of nn) { lx.push(coords[s][0], coords[j][0], null); ly.push(coords[s][1], coords[j][1], null); }
-      traces.push({ type: "scatter", mode: "lines", x: lx, y: ly, hoverinfo: "skip", showlegend: false,
-                    line: { color: muted, width: 1 } });
-    }
-    const ring = (idx, size, width, name, labels, color = ink) => {
-      const t = { name, x: pick(idx, 0), y: pick(idx, 1), customdata: idx, text: idx.map(hover),
-                  hovertemplate: "%{text}<extra></extra>", mode: labels ? "markers+text" : "markers",
-                  textposition: "top center", textfont: { color: ink, size: 12 },
-                  marker: { size, color: "rgba(0,0,0,0)", line: { color, width } } };
-      if (labels) t.texttemplate = labels;
-      return is3d ? { ...t, type: "scatter3d", z: pick(idx, 2) } : { ...t, type: "scatter" };
-    };
-    traces.push(ring(nn, is3d ? 7 : 13, 2, "10 nearest (full space)", null));
-    traces.push(ring([s], is3d ? 10 : 18, 3, P[s].name, P[s].name));
-    const c = state.compare;
-    if (c !== null && c !== s && state.tab === "stats") {
-      const cr = ring([c], is3d ? 10 : 18, 3, `Compared: ${P[c].name}`, P[c].name, css("--series-2"));
-      traces.push({ ...cr, textposition: "bottom center" });  // keeps the two labels apart
-    }
+  // Highlight traces always exist (empty when unused): a stable trace list lets Plotly.react
+  // update data in place instead of rebuilding the WebGL scene, which in 3D crashed when it
+  // happened mid-interaction. They skip hover: the points underneath carry the tooltips.
+  const s = state.selected, nn = s === null ? [] : sp.nn[s];
+  const c = s !== null && state.tab === "stats" && state.compare !== null && state.compare !== s ? state.compare : null;
+  const pick = (idx, d) => idx.map((i) => coords[i][d]);
+  if (!is3d) {
+    const lx = [], ly = [];
+    for (const j of nn) { lx.push(coords[s][0], coords[j][0], null); ly.push(coords[s][1], coords[j][1], null); }
+    traces.push({ type: "scatter", mode: "lines", x: lx, y: ly, hoverinfo: "skip", showlegend: false,
+                  line: { color: muted, width: 1 } });
   }
+  const ring = (idx, size, width, name, label, color, textposition) => {
+    const t = { name, x: pick(idx, 0), y: pick(idx, 1), hoverinfo: "skip", showlegend: idx.length > 0,
+                mode: "markers+text", text: idx.map(() => label || ""), textposition,
+                textfont: { color: ink, size: 12 },
+                marker: { size, color: "rgba(0,0,0,0)", line: { color, width } } };
+    return is3d ? { ...t, type: "scatter3d", z: pick(idx, 2) } : { ...t, type: "scatter" };
+  };
+  traces.push(ring(nn, is3d ? 7 : 13, 2, "10 nearest (full space)", null, ink, "top center"));
+  traces.push(ring(s === null ? [] : [s], is3d ? 10 : 18, 3, s === null ? "selected" : P[s].name,
+                   s === null ? null : P[s].name, ink, "top center"));
+  traces.push(ring(c === null ? [] : [c], is3d ? 10 : 18, 3, c === null ? "compared" : `Compared: ${P[c].name}`,
+                   c === null ? null : P[c].name, css("--series-2"), "bottom center"));
   const [tx, ty, tz] = axisTitles(sp);
   const axis = (title) => ({ title: { text: title, font: { color: muted, size: 12 } }, showticklabels: false,
                              showgrid: false, zeroline: false, showline: false, ticks: "" });
@@ -352,16 +351,40 @@ function render() {
   const plot = document.getElementById("plot");
   Plotly.react(plot, traces, layout, { responsive: true, displaylogo: false,
                                        modeBarButtonsToRemove: ["select2d", "lasso2d"] });
-  if (!plot._wired) {
-    plot.on("plotly_click", (ev) => { const pt = ev.points[0]; if (pt && pt.customdata !== undefined) select(pt.customdata); });
-    plot._wired = true;
-  }
+  if (!plot._wired) wirePlot(plot);
   document.getElementById("note").textContent =
     `${sp.label}: ${sp.dim}-dimensional embedding. ` +
     (state.view === "umap2" ? "UMAP keeps local neighbourhoods; distances between far-apart clusters are not meaningful. "
                             : `PCA keeps the main linear axes: the 3 components shown explain ${Math.round(sp.pca_var.reduce((a, b) => a + b, 0) * 100)}% of the variance. `) +
     "Nearest neighbours are always computed by cosine similarity in the full space, not in this picture.";
   renderPanel();
+}
+
+// Clicks vs drags. The 3D scene fires plotly_click when the button goes down over a point,
+// i.e. at the start of every rotate drag; 2D fires it after release. So a click seen while
+// the button is down is only a candidate, confirmed on release if the pointer stayed within a
+// few pixels. The re-render runs in the next frame, outside Plotly's own event handling.
+function wirePlot(plot) {
+  let down = null, dragged = false, pressed = false, candidate = null;
+  const commit = (i) => requestAnimationFrame(() => select(i));
+  plot.addEventListener("pointerdown", (e) => {
+    down = [e.clientX, e.clientY]; dragged = false; pressed = true; candidate = null;
+  }, true);
+  window.addEventListener("pointermove", (e) => {
+    if (pressed && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) dragged = true;
+  }, true);
+  window.addEventListener("pointerup", () => {
+    pressed = false;
+    if (candidate !== null && !dragged) commit(candidate);
+    candidate = null;
+  }, true);
+  plot.on("plotly_click", (ev) => {
+    const pt = ev.points && ev.points[0];
+    if (!pt || pt.customdata === undefined) return;
+    if (pressed) candidate = pt.customdata;  // 3D: decide on release
+    else if (!dragged) commit(pt.customdata);  // 2D: release already happened
+  });
+  plot._wired = true;
 }
 
 function renderPanel() {
@@ -528,7 +551,12 @@ function select(i) {
 }
 
 // Deep links: #player=<statsbomb id>&space=model|baseline&view=umap2|pca2|pca3&colour=line|foot&tab=nn|stats&compare=<id>
-function writeHash() {
+let hashTimer = null;
+function writeHash() {  // throttled: browsers rate-limit history updates
+  clearTimeout(hashTimer);
+  hashTimer = setTimeout(writeHashNow, 200);
+}
+function writeHashNow() {
   const h = new URLSearchParams({ space: state.space, view: state.view, colour: state.colour, tab: state.tab });
   if (state.selected !== null) h.set("player", P[state.selected].id);
   if (state.compare !== null) h.set("compare", P[state.compare].id);
