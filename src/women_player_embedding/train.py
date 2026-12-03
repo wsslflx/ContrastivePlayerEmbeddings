@@ -190,6 +190,11 @@ def team_leagues(
 # --------------------------------------------------------------------------------------
 
 
+def inference_device() -> torch.device:
+    """Device for embedding outside training: accelerate's choice (CUDA > MPS > CPU)."""
+    return Accelerator(mixed_precision="no").device
+
+
 def release_cache(device: torch.device) -> None:
     """Return cached allocator blocks to the system (no-op on CPU)."""
     if device.type == "mps":

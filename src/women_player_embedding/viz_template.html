@@ -437,12 +437,10 @@ function neighboursHtml(s) {
       <td class="num"><button type="button" class="cmp" data-c="${j}" title="Compare season stats with ${esc(q.name)}"
         aria-label="Compare with ${esc(q.name)}">⇄</button></td></tr>`;
   }).join("");
-  let overlap = "";
-  if (DATA.spaces.length > 1) {
-    const other = DATA.spaces.find((x) => x.key !== state.space);
+  const overlap = DATA.spaces.filter((x) => x.key !== state.space).map((other) => {
     const shared = sp.nn[s].filter((j) => other.nn[s].includes(j)).length;
-    overlap = `<div class="overlap">${shared} of 10 also appear in the ${esc(other.label)} top 10.</div>`;
-  }
+    return `<div class="overlap">${shared} of 10 also in the ${esc(other.label)} top 10.</div>`;
+  }).join("");
   return `<table><thead><tr><th class="num">#</th><th>Most similar (${esc(sp.label)})</th><th class="num">cosine</th><th></th></tr></thead>
     <tbody>${rows}</tbody></table>${overlap}`;
 }

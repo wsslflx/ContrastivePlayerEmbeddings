@@ -2,8 +2,10 @@
 
 `build_export` writes, under `export.output_dir`:
     players.parquet           one row per player (>= `export.min_minutes` club minutes): stable
-                              `player_id` (StatsBomb id), name, team, league, position, foot,
-                              minutes, set-piece rates and `embedding` (L2-normalised float32)
+                              `player_id` (StatsBomb id), name, team, league, position, side,
+                              foot, minutes, set-piece rates and two L2-normalised float32
+                              vectors: `embedding` (foot/side-agnostic, the default) and
+                              `embedding_full` (keeps preferred foot and pitch side)
     player_style_stats.parquet  interpretable per-player style features (the baseline's 104
                               ratios/volumes/heatmap shares), for explaining neighbours
     player_season_stats.parquet readable season stats (per 90 / success rates, see
@@ -12,8 +14,12 @@
 
 Each player's vector is the minutes-weighted mean of her normalised player-match embeddings
 over all qualifying club matches (train + val + test), from `export.model_run`'s best
-checkpoint and retrieval vector. Similarity is cosine; with ~1.1k players an exact search over
-a NumPy matrix takes microseconds, so there is no ANN index.
+checkpoint and retrieval vector. The default vector is mirror-symmetrised (`mirror.py`): it
+ignores absolute foot and pitch side, which otherwise dominate the neighbours (94 % of a
+left-footer's neighbours were left-footed); foot and side are filters instead.
+
+Similarity is cosine; with ~1.1k players an exact search over a NumPy matrix takes
+microseconds, so there is no ANN index.
 
 The files hold values derived from StatsBomb data: keep them local / inside the project
 (StatsBomb's licence forbids redistributing the data). Credit StatsBomb with their logo in
@@ -54,6 +60,7 @@ PLAYER_COLUMNS = [
     "league",
     "position_group",
     "main_position",
+    "side",
     "preferred_foot",
     "left_foot_share",
     "minutes",
@@ -72,9 +79,10 @@ PLAYER_COLUMNS = [
 # --------------------------------------------------------------------------------------
 
 
-def run_config(cfg: Config) -> Config:
-    """`cfg` with model architecture + retrieval vector of `export.model_run`'s checkpoint."""
-    run = cfg.export.model_run
+def run_config(cfg: Config, run: str | None = None) -> Config:
+    """`cfg` with model architecture + retrieval vector of a run's checkpoint
+    (default `export.model_run`)."""
+    run = run or cfg.export.model_run
     path = cfg.train.output_dir / run / "best" / "config.yaml"
     if not path.exists():
         raise FileNotFoundError(f"{path} missing: train `{run}` first or set export.model_run")
@@ -106,27 +114,27 @@ def season_stats_table(cfg: Config, players: pd.DataFrame) -> pd.DataFrame:
     return table.rename_axis("player_id").reset_index()
 
 
-def build_export(cfg: Config) -> Path:
-    import torch
+EMBEDDING_COLUMNS: dict[str, str] = {"symmetric": "embedding", "full": "embedding_full"}
+Variant = Literal["symmetric", "full"]
 
+
+def build_export(cfg: Config) -> Path:
+    from women_player_embedding.mirror import player_profiles, side_of
     from women_player_embedding.utils import git_info
-    from women_player_embedding.viz import model_vectors
 
     rcfg = run_config(cfg)
     meta = pd.read_parquet(cfg.data.features_dir / "player_metadata.parquet")
     players = meta[meta["minutes"] >= cfg.export.min_minutes].sort_values("player_id")
     players = players.rename(columns={"competition_name": "league"}).reset_index(drop=True)
+    players["side"] = players["main_position"].map(side_of)
     ids = players["player_id"]
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    if device.type == "cpu" and torch.backends.mps.is_available():
-        device = torch.device("mps")
-    vecs = l2_normalize(model_vectors(rcfg, ids, device)).astype(np.float32)
+    profiles = player_profiles(rcfg, ids)
 
     out = cfg.export.output_dir
     out.mkdir(parents=True, exist_ok=True)
     table = players[PLAYER_COLUMNS].copy()
-    table["embedding"] = list(vecs)
+    for variant, col in EMBEDDING_COLUMNS.items():
+        table[col] = list(profiles[variant])
     table.to_parquet(out / "players.parquet", index=False)
     stats = style_stats(cfg, ids)
     stats.to_parquet(out / "player_style_stats.parquet", index=False)
@@ -136,7 +144,11 @@ def build_export(cfg: Config) -> Path:
         "created": date.today().isoformat(),
         "model_run": rcfg.run_name,
         "retrieval": rcfg.train.retrieval,
-        "dim": int(vecs.shape[1]),
+        "dim": int(profiles["symmetric"].shape[1]),
+        "embeddings": {
+            "embedding": "default: mirror-symmetrised, ignores absolute foot and pitch side",
+            "embedding_full": "raw model vector, keeps preferred foot and pitch side",
+        },
         "similarity": "cosine (embeddings are L2-normalised: dot product)",
         "n_players": len(table),
         "min_minutes": cfg.export.min_minutes,
@@ -147,7 +159,7 @@ def build_export(cfg: Config) -> Path:
         "attribution": ATTRIBUTION,
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
-    log.info("Wrote %d players (%d-d, %s) to %s", len(table), vecs.shape[1], rcfg.run_name, out)
+    log.info("Wrote %d players (%s, 2 vectors) to %s", len(table), rcfg.run_name, out)
     return out
 
 
@@ -204,6 +216,7 @@ class SimilarFilters(BaseModel):
     positions: tuple[Literal["GK", "CB", "FB", "DM", "CM", "AM", "W", "CF"], ...] = ()
     teams: tuple[str, ...] = ()
     foot: Literal["left", "right"] | None = None
+    side: Literal["left", "right", "centre"] | None = None  # from the main position
     min_minutes: float = Field(default=0.0, ge=0)
     exclude_same_team: bool = False
 
@@ -214,12 +227,17 @@ class PlayerIndex:
     vecs: np.ndarray  # (n, d), L2-normalised
 
     @classmethod
-    def load(cls, export_dir: Path) -> PlayerIndex:
+    def load(cls, export_dir: Path, variant: Variant = "symmetric") -> PlayerIndex:
+        """`variant`: "symmetric" (default, ignores foot/side) or "full" (keeps them)."""
         path = export_dir / "players.parquet"
         if not path.exists():
             raise FileNotFoundError(f"{path} missing: run `wpe export` first")
         df = pd.read_parquet(path)
-        vecs = l2_normalize(np.stack(list(df.pop("embedding"))).astype(np.float32))
+        col = EMBEDDING_COLUMNS[variant]
+        if col not in df:
+            raise KeyError(f"{path} has no {col!r}: re-run `wpe export`")
+        vecs = l2_normalize(np.stack(list(df[col])).astype(np.float32))
+        df = df.drop(columns=[c for c in EMBEDDING_COLUMNS.values() if c in df])
         return cls(df.reset_index(drop=True), vecs)
 
     def find(self, query: str | int) -> int:
@@ -267,6 +285,8 @@ class PlayerIndex:
             mask &= p["position_group"].isin(filters.positions).to_numpy()
         if filters.foot:
             mask &= (p["preferred_foot"] == filters.foot).to_numpy()
+        if filters.side:
+            mask &= (p["side"] == filters.side).to_numpy()
         if filters.min_minutes:
             mask &= (p["minutes"] >= filters.min_minutes).to_numpy()
         if filters.exclude_same_team:
@@ -294,13 +314,18 @@ def similar_players(
     k: int = 10,
     filters: SimilarFilters | dict | None = None,
     export_dir: Path = Path("outputs/export"),
+    with_foot: bool = False,
 ) -> pd.DataFrame:
     """Top-k players who play most like `player_name` (name or StatsBomb player id).
+
+    By default similarity ignores preferred foot and pitch side (use the `foot` / `side`
+    filters for those); `with_foot=True` searches the full vector that keeps them.
 
     >>> similar_players("Aitana Bonmatí", k=5, filters={"leagues": ["WSL"], "positions": ["CM"]})
     """
     f = SimilarFilters.model_validate(filters) if isinstance(filters, dict) else filters
-    _, out = PlayerIndex.load(export_dir).similar(player_name, k, f)
+    variant: Variant = "full" if with_foot else "symmetric"
+    _, out = PlayerIndex.load(export_dir, variant).similar(player_name, k, f)
     return out
 
 
@@ -310,20 +335,23 @@ DISPLAY = [
     "team_name",
     "league",
     "position_group",
+    "side",
     "preferred_foot",
     "minutes",
     "similarity",
 ]
 
 
-def format_result(query: pd.Series, result: pd.DataFrame) -> str:
+def format_result(query: pd.Series, result: pd.DataFrame, with_foot: bool = False) -> str:
+    mode = "keeping foot and side" if with_foot else "ignoring foot and side"
     head = (
         f"Players most similar to {query['player_name']} ({query['team_name']}, "
-        f"{query['league']}, {query['position_group']}, {round(query['minutes'])} min)"
+        f"{query['league']}, {query['position_group']}, {query['preferred_foot']} foot, "
+        f"{round(query['minutes'])} min), {mode}"
     )
     if result.empty:
         return head + "\n(no players match the filters)"
     view = result[DISPLAY].copy()
     view["minutes"] = view["minutes"].round().astype(int)
-    view.columns = ["#", "player", "team", "league", "pos", "foot", "min", "cosine"]
+    view.columns = ["#", "player", "team", "league", "pos", "side", "foot", "min", "cosine"]
     return head + "\n" + view.to_string(index=False)

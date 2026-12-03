@@ -157,9 +157,7 @@ def baseline_method(cfg: Config, xindex: pd.DataFrame) -> Method:
 def model_method(cfg: Config, xindex: pd.DataFrame) -> Method:
     """Club vectors from `eval/sample_embeddings.parquet` (`wpe evaluate`), national-team
     vectors embedded here with the same checkpoint and retrieval vector."""
-    import torch
-
-    from women_player_embedding.train import embed_rows, load_best, run_dir
+    from women_player_embedding.train import embed_rows, inference_device, load_best, run_dir
 
     path = run_dir(cfg) / "eval" / "sample_embeddings.parquet"
     if not path.exists():
@@ -186,9 +184,7 @@ def model_method(cfg: Config, xindex: pd.DataFrame) -> Method:
     club = EmbeddingTable(test.meta[[*KEY, "team_id", "minutes"]], test.vecs)
 
     xstore = TokenStore.load(xcomp_data_config(cfg).features_dir)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    if device.type == "cpu" and torch.backends.mps.is_available():
-        device = torch.device("mps")
+    device = inference_device()
     model = load_best(cfg, xstore).to(device)
     rows = np.flatnonzero(xindex["is_sample"].to_numpy())
     rep, z = embed_rows(

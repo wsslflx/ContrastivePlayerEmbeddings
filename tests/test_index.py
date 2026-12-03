@@ -40,6 +40,7 @@ def _index() -> PlayerIndex:
                 "Frauen Bundesliga",
             ],
             "position_group": ["CM", "CM", "DM", "AM", "DM"],
+            "side": ["right", "left", "centre", "centre", "right"],
             "preferred_foot": ["right", "left", "right", "right", "right"],
             "minutes": [1700.0, 1200.0, 1500.0, 1400.0, 600.0],
         }
@@ -83,6 +84,8 @@ def test_similar_ranks_excludes_self_and_filters() -> None:
     assert res["player_id"].tolist() == [12]
     _, res = ix.similar("Bonmati", filters=SimilarFilters(foot="left", min_minutes=1000))
     assert res["player_id"].tolist() == [11]
+    _, res = ix.similar("Bonmati", filters=SimilarFilters(side="right"))
+    assert res["player_id"].tolist() == [14]
     _, res = ix.similar("Bonmati", filters=SimilarFilters(teams=("Chelsea",)))
     assert res.empty and "no players match" in format_result(player, res)
 
@@ -111,11 +114,19 @@ def test_similar_players_roundtrip(tmp_path: Path) -> None:
         if col not in df:
             df[col] = None
     df["embedding"] = list(ix.vecs)
+    df["embedding_full"] = list(ix.vecs[::-1].copy())  # a different space for the full vector
     df.to_parquet(tmp_path / "players.parquet", index=False)
     res = similar_players("Kim Little", k=2, filters={"positions": ["CM"]}, export_dir=tmp_path)
     assert res["player_name"].tolist() == ["Aitana Bonmatí Conca", "Alexia Putellas Segura"]
+    full = similar_players("Kim Little", k=1, export_dir=tmp_path, with_foot=True)
+    assert full["player_id"].tolist() == [14]  # reversed: Little [.9,.3,0] is nearest [1,0,0]
+    loaded = PlayerIndex.load(tmp_path, "full")
+    assert "embedding" not in loaded.players and "embedding_full" not in loaded.players
 
 
 def test_similar_cli_parser() -> None:
     q = similar_parser().parse_args(["Bonmati", "-k", "5", "--league", "WSL", "--league", "NWSL"])
     assert (q.player, q.k, q.league, q.exclude_same_team) == ("Bonmati", 5, ["WSL", "NWSL"], False)
+    assert not q.with_foot and q.side is None
+    q = similar_parser().parse_args(["Hemp", "--with-foot", "--side", "left"])
+    assert q.with_foot and q.side == "left"

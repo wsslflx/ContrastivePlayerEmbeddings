@@ -6,7 +6,8 @@ baseline (fit + evaluate the stats baseline), train, evaluate (best checkpoint o
 viz (interactive HTML map of the embedding spaces for `run_name`), profile,
 xcomp-prepare (national-team tournaments as test data), xcomp (cross-competition re-ID for
 `run_name` + baseline, raw and league-erased), export (player index + Parquet export from
-`export.model_run`), similar (players who play like X, see `wpe similar --help`).
+`export.model_run`), similar (players who play like X, see `wpe similar --help`),
+mirror-eval (foot/side-invariant vector by mirror symmetrisation vs raw, for export.model_run).
 
 Secrets such as WANDB_API_KEY are read from `.env` (see `.env.example`).
 
@@ -40,6 +41,7 @@ COMMANDS = (
     "xcomp",
     "export",
     "similar",
+    "mirror-eval",
 )
 
 
@@ -57,6 +59,12 @@ def similar_parser() -> argparse.ArgumentParser:
         help="position group, repeatable: GK CB FB DM CM AM W CF",
     )
     p.add_argument("--foot", choices=["left", "right"])
+    p.add_argument("--side", choices=["left", "right", "centre"], help="from the main position")
+    p.add_argument(
+        "--with-foot",
+        action="store_true",
+        help="use the vector that keeps preferred foot and pitch side (default ignores them)",
+    )
     p.add_argument("--min-minutes", type=float, default=0.0)
     p.add_argument("--exclude-same-team", action="store_true")
     return p
@@ -145,14 +153,21 @@ def main(argv: list[str] | None = None) -> None:
             teams=tuple(q.team),
             positions=tuple(p.upper() for p in q.position),
             foot=q.foot,
+            side=q.side,
             min_minutes=q.min_minutes,
             exclude_same_team=q.exclude_same_team,
         )
         try:
-            player, result = PlayerIndex.load(cfg.export.output_dir).similar(q.player, q.k, filters)
+            variant = "full" if q.with_foot else "symmetric"
+            index = PlayerIndex.load(cfg.export.output_dir, variant)
+            player, result = index.similar(q.player, q.k, filters)
         except PlayerNotFound as err:
             raise SystemExit(str(err)) from None
-        print(format_result(player, result))
+        print(format_result(player, result, q.with_foot))
+    if args.command == "mirror-eval":
+        from women_player_embedding.mirror import run_mirror_eval
+
+        run_mirror_eval(cfg)
     if args.command == "profile":
         from women_player_embedding.profile import run_profile
 

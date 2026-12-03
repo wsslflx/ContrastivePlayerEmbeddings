@@ -36,6 +36,8 @@ class TokenStore:
     index: pd.DataFrame  # match_id, player_id, team_id, offset, length, split, minutes, ...
     cat_sizes: tuple[int, ...]
     cont_fields: tuple[str, ...]
+    # Categorical field -> values (id = position + 2); None for synthetic stores.
+    vocab: dict[str, list[str]] | None = None
 
     @classmethod
     def load(cls, features_dir: Path) -> TokenStore:
@@ -48,6 +50,7 @@ class TokenStore:
             index=index,
             cat_sizes=tuple(vocab["cat_sizes"][f] for f in vocab["cat_fields"]),
             cont_fields=tuple(vocab["cont_fields"]),
+            vocab=vocab["vocab"],
         )
 
     @property

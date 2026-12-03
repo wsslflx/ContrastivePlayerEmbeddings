@@ -21,16 +21,14 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-import torch
 from sklearn.decomposition import PCA
 
 from women_player_embedding.baseline import fit_baseline, load_counts, pool
 from women_player_embedding.config import Config
-from women_player_embedding.dataset import TokenStore
-from women_player_embedding.evaluate import EmbeddingTable, aggregate, l2_normalize
+from women_player_embedding.evaluate import l2_normalize
 from women_player_embedding.features import POSITION_GROUP_ORDER
 from women_player_embedding.stats import STATS, player_stats
-from women_player_embedding.train import embed_rows, load_best, run_dir
+from women_player_embedding.train import run_dir
 
 log = logging.getLogger(__name__)
 
@@ -53,19 +51,6 @@ def baseline_vectors(cfg: Config, players: pd.Series) -> np.ndarray:
     season = pool(counts[counts["player_id"].isin(players)], ["player_id"])
     season = season.set_index("player_id").loc[players.to_numpy()].reset_index()
     return embedder.transform(season)
-
-
-def model_vectors(cfg: Config, players: pd.Series, device: torch.device) -> np.ndarray:
-    store = TokenStore.load(cfg.data.features_dir)
-    model = load_best(cfg, store).to(device)
-    idx = store.index
-    rows = np.flatnonzero((idx["is_sample"] & idx["player_id"].isin(players)).to_numpy())
-    rep, z = embed_rows(model, store, rows, cfg.features.max_len, cfg.train.eval_batch_size, device)
-    vecs = rep if cfg.train.retrieval == "pre_head" else z
-    meta = idx.iloc[rows][["player_id", "minutes"]].reset_index(drop=True)
-    prof = aggregate(EmbeddingTable(meta, vecs), ["player_id"])
-    order = pd.Series(np.arange(len(prof.meta)), index=prof.meta["player_id"])
-    return prof.vecs[order.loc[players.to_numpy()].to_numpy()]
 
 
 def projections(x: np.ndarray, seed: int = 0) -> dict[str, Any]:
@@ -131,11 +116,15 @@ def build_viz(cfg: Config, out: Path | None = None) -> Path:
     spaces = [space_payload("baseline", "Stats baseline", baseline_vectors(cfg, ids))]
     best = run_dir(cfg) / "best" / "model.safetensors"
     if best.exists():
-        device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
-        if torch.cuda.is_available():
-            device = torch.device("cuda")
-        x = model_vectors(cfg, ids, device)
-        spaces.insert(0, space_payload("model", f"Model · {cfg.run_name}", x))
+        from women_player_embedding.index import run_config
+        from women_player_embedding.mirror import player_profiles
+
+        prof = player_profiles(run_config(cfg, cfg.run_name), ids)
+        spaces = [
+            space_payload("model", "Model · foot-agnostic", prof["symmetric"]),
+            space_payload("model_full", "Model · with foot/side", prof["full"]),
+            *spaces,
+        ]
     else:
         log.warning("No checkpoint at %s: page shows the baseline only", best)
 

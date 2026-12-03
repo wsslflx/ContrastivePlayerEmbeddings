@@ -25,6 +25,11 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
 - `make export` – player index + Parquet export (`outputs/export/`: players.parquet with
   `embedding`, player_style_stats.parquet, manifest.json) from `export.model_run`;
   `uv run wpe similar "<name>" -k 10 --league WSL ...` / `index.similar_players(...)` to search
+- `uv run wpe mirror-eval` – foot/side-agnostic (mirror-symmetrised) vs full vector for
+  `export.model_run`. The export's `embedding` is the symmetric default, `embedding_full`
+  keeps foot/side; `wpe similar --with-foot` switches. Keep both in sync when changing models
+- `node scripts/viz_probe.mjs "<file url>#view=pca3" rotate` – headless interaction check of the
+  visualisation (no exceptions, rotating must not change the selection)
 - `make profile` – torch.profiler trace of a few training steps
 
 ## Conventions

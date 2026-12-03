@@ -138,7 +138,7 @@ all club matches. Outputs in `outputs/export/`:
 
 | file | content |
 |---|---|
-| `players.parquet` | `player_id` (StatsBomb id, stable join key), name, team, league, position group / main position, preferred foot, minutes, matches, set-piece rates, `embedding` (64 × float32, L2-normalised) |
+| `players.parquet` | `player_id` (StatsBomb id, stable join key), name, team, league, position group / main position, side, preferred foot, minutes, matches, set-piece rates, `embedding` (64 × float32, L2-normalised, foot/side-agnostic) and `embedding_full` (keeps foot and side) |
 | `player_style_stats.parquet` | 104 interpretable style features per player (pass/carry/shot mix, possession-adjusted volumes, touch and defensive heatmap shares), for explaining *why* players are similar |
 | `player_season_stats.parquet` | readable season stats (goals, npxG, passes, progressive passes/carries, distance carried, pressures, tackles, aerials, ... per 90 or success rate) plus `<stat>_pct` percentiles within the position group |
 | `manifest.json` | model run, git commit, dimension, sizes, attribution |
@@ -158,13 +158,48 @@ similar_players("Aitana Bonmatí", k=10, filters={"leagues": ["WSL"], "positions
 ```
 
 Filters apply to the candidates: `leagues`, `teams` (word-start matches), `positions` (GK CB FB
-DM CM AM W CF), `foot`, `min_minutes`, `exclude_same_team`.
+DM CM AM W CF), `foot`, `side`, `min_minutes`, `exclude_same_team`. `with_foot=True` /
+`--with-foot` searches the full vector instead of the foot/side-agnostic default.
 
-**Known bias: preferred foot.** For left-footed players, 94 % of the 10 nearest neighbours are
-also left-footed (random: 14 %), more than position agreement (79 %, random 14 %). Every pass
-carries a body-part token, and left-footers mostly play on the left, so foot and side reinforce
-each other. Filter by foot explicitly when that matters; a foot/side-agnostic variant is an
-open follow-up.
+### Two vectors: foot/side-agnostic (default) and full
+
+The raw model vector is dominated by preferred foot and pitch side. For left-footed players,
+94 % of the 10 nearest neighbours were also left-footed (random: 14 %), because every pass
+carries a body-part token and left-footers mostly play on the left. A mirrored match of the
+same player (pitch flipped across its long axis, left/right foot swapped) was almost never
+recognised (MRR 0.015).
+
+The default vector is therefore **mirror-symmetrised** without retraining (`mirror.py`,
+`wpe mirror-eval`): each player-match is embedded as is and mirrored, and the two unit vectors
+are averaged. That is exactly invariant to mirroring, so absolute foot and side no longer
+count. The *relation* between them survives (a left-footer on the right still differs from one
+on the left), because both flip together. Foot and side become filters.
+
+| m2-final-s0, test / export population | full (`--with-foot`) | **foot-agnostic (default)** | random |
+|---|---|---|---|
+| left-footers: neighbours also left-footed | 0.944 | **0.288** | 0.139 |
+| wide players: wide neighbours on the same side | 0.787 | **0.589** | ~0.5 |
+| neighbours in the same position group | 0.789 | **0.805** | 0.143 |
+| teammates match MRR (baseline 0.718) | 0.837 | 0.794 | |
+| match MRR (baseline 0.167) | 0.260 | 0.218 | |
+| position probe | 0.846 | 0.838 | |
+| team / league probe | 0.079 / 0.410 | 0.112 / 0.458 | |
+
+Re-ID drops because foot is a genuine identity cue, but it stays well above the baseline. The
+neighbours become more role-based. For Alexia Putellas the foot-agnostic list is Bonmatí, Kirby,
+Caldentey, López and Lauren James; the full vector returns mostly left-footed players, often
+wingers. Use the full vector when the exact foot and side matter, e.g. a like-for-like
+replacement on one flank.
+
+```bash
+uv run wpe similar "Alexia Putellas"                         # foot/side-agnostic (default)
+uv run wpe similar "Alexia Putellas" --with-foot             # keeps preferred foot and side
+uv run wpe similar "Lauren Hemp" --side left --foot left     # filters on top of the default
+```
+
+The export holds both vectors (`embedding` = default, `embedding_full`) plus a `side` column
+(left / right / centre from the main position). The visualisation shows both model spaces next
+to the stats baseline.
 
 ## Data source and licence
 
