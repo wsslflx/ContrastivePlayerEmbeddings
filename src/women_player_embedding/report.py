@@ -37,17 +37,21 @@ HEADLINE: dict[str, str] = {
 MODEL_FILES: dict[str, str] = {"val": "best/val_metrics.json", "test": "eval/test_metrics.json"}
 
 
+def group_name(run: str) -> str:
+    """Seeds form one group: `m2-final-s1` -> `m2-final`."""
+    return re.sub(r"-s\d+$", "", run)
+
+
 def collect(output_dir: Path, split: str) -> pd.DataFrame:
     rows = []
     paths = sorted(output_dir.glob(f"*/{MODEL_FILES[split]}")) + sorted(
         output_dir.glob("*/baseline/metrics.json")
     )
     for path in paths:
-        is_baseline = path.parent.name == "baseline"
         run = path.parent.parent.name
-        kind = "baseline" if is_baseline else "model"
+        kind = "baseline" if path.parent.name == "baseline" else "model"
         m = json.loads(path.read_text())
-        row = {"group": f"{kind}:{re.sub(r'-s\d+$', '', run)}", "run": run}
+        row = {"group": f"{kind}:{group_name(run)}", "run": run}
         row |= {name: m.get(f"{split}/{key}") for name, key in HEADLINE.items()}
         rows.append(row)
     return pd.DataFrame(rows)
@@ -59,14 +63,12 @@ def collect_xcomp(output_dir: Path) -> pd.DataFrame:
     for path in sorted(output_dir.glob("*/xcomp/metrics.json")):
         run = path.parent.parent.name
         m = json.loads(path.read_text())
-        for method in sorted({k.split("/")[0] for k in m}):
+        methods = {k.split("/")[0] for k in m}
+        # model runs also score the default baseline; baseline-only runs keep their name
+        baseline_name = "default" if "model" in methods else group_name(run)
+        for method in sorted(methods):
+            name = group_name(run) if method == "model" else baseline_name
             for tag in ("raw", "erased"):
-                # model runs also score the default baseline; baseline-only runs keep their name
-                name = (
-                    re.sub(r"-s\d+$", "", run)
-                    if method == "model" or "model" not in {k.split("/")[0] for k in m}
-                    else "default"
-                )
                 row = {"group": f"{method}:{name}/{tag}", "run": run}
                 row |= {c: m.get(f"{method}/{tag}/{k}") for c, k in XCOMP_HEADLINE.items()}
                 rows.append(row)
@@ -84,8 +86,7 @@ def summarize(df: pd.DataFrame, cols: list[str] | None = None) -> pd.DataFrame:
     for group, g in df.groupby("group", sort=True):
         cells = {"n_runs": str(len(g))}
         for c in cols:
-            v = g[c].astype(float)
-            v = v.dropna()
+            v = g[c].astype(float).dropna()
             if v.empty:
                 cells[c] = "-"
             else:

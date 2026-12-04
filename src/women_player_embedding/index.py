@@ -36,7 +36,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pandas as pd
@@ -45,6 +45,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from women_player_embedding.config import Config, ModelConfig
 from women_player_embedding.evaluate import l2_normalize
+from women_player_embedding.features import load_player_metadata, side_of
+
+if TYPE_CHECKING:
+    from women_player_embedding.baseline import BaselineEmbedder
 
 log = logging.getLogger(__name__)
 
@@ -93,23 +97,17 @@ def run_config(cfg: Config, run: str | None = None) -> Config:
     )
 
 
-def style_stats(cfg: Config, player_ids: pd.Series) -> pd.DataFrame:
+def style_stats(embedder: BaselineEmbedder, season: pd.DataFrame) -> pd.DataFrame:
     """Baseline style features per player over all club matches (interpretable columns)."""
-    from women_player_embedding.baseline import fit_baseline, load_counts, pool
-
-    counts, meta = load_counts(cfg)
-    embedder, _, _ = fit_baseline(cfg, counts, meta)  # priors/feature list from train profiles
-    season = pool(counts[counts["player_id"].isin(player_ids)], ["player_id"])
     feats = embedder.features(season)[embedder.feature_names]
-    feats.insert(0, "player_id", season["player_id"].to_numpy())
-    return feats.reset_index(drop=True)
+    return feats.rename_axis("player_id").reset_index()
 
 
-def season_stats_table(cfg: Config, players: pd.DataFrame) -> pd.DataFrame:
+def season_stats_table(cfg: Config, players: pd.DataFrame, season: pd.DataFrame) -> pd.DataFrame:
     """`<stat>` values + `<stat>_pct` percentiles (within position group), one row per player."""
     from women_player_embedding.stats import player_stats
 
-    values, pct, _ = player_stats(cfg, players)
+    values, pct, _ = player_stats(cfg, players, season)
     table = values.join(pct.add_suffix("_pct"))
     return table.rename_axis("player_id").reset_index()
 
@@ -119,16 +117,18 @@ Variant = Literal["symmetric", "full"]
 
 
 def build_export(cfg: Config) -> Path:
-    from women_player_embedding.mirror import player_profiles, side_of
+    from women_player_embedding.baseline import season_baseline
+    from women_player_embedding.mirror import player_profiles
     from women_player_embedding.utils import git_info
 
     rcfg = run_config(cfg)
-    meta = pd.read_parquet(cfg.data.features_dir / "player_metadata.parquet")
+    meta = load_player_metadata(cfg.data.features_dir)
     players = meta[meta["minutes"] >= cfg.export.min_minutes].sort_values("player_id")
     players = players.rename(columns={"competition_name": "league"}).reset_index(drop=True)
     players["side"] = players["main_position"].map(side_of)
     ids = players["player_id"]
     profiles = player_profiles(rcfg, ids)
+    embedder, season = season_baseline(cfg, ids)
 
     out = cfg.export.output_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -136,10 +136,10 @@ def build_export(cfg: Config) -> Path:
     for variant, col in EMBEDDING_COLUMNS.items():
         table[col] = list(profiles[variant])
     table.to_parquet(out / "players.parquet", index=False)
-    stats = style_stats(cfg, ids)
-    stats.to_parquet(out / "player_style_stats.parquet", index=False)
-    season = season_stats_table(cfg, players)
-    season.to_parquet(out / "player_season_stats.parquet", index=False)
+    style = style_stats(embedder, season)
+    style.to_parquet(out / "player_style_stats.parquet", index=False)
+    readable = season_stats_table(cfg, players, season)
+    readable.to_parquet(out / "player_season_stats.parquet", index=False)
     manifest = {
         "created": date.today().isoformat(),
         "model_run": rcfg.run_name,
@@ -153,8 +153,8 @@ def build_export(cfg: Config) -> Path:
         "n_players": len(table),
         "min_minutes": cfg.export.min_minutes,
         "competitions": [c.name for c in cfg.data.competitions],
-        "style_stat_columns": [c for c in stats.columns if c != "player_id"],
-        "season_stat_columns": [c for c in season.columns if c != "player_id"],
+        "style_stat_columns": [c for c in style.columns if c != "player_id"],
+        "season_stat_columns": [c for c in readable.columns if c != "player_id"],
         "git": git_info(),
         "attribution": ATTRIBUTION,
     }

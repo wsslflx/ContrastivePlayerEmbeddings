@@ -28,13 +28,15 @@ import pandas as pd
 from women_player_embedding.config import Config
 from women_player_embedding.dataset import TokenStore
 from women_player_embedding.evaluate import (
+    SAMPLE_COLS,
     EmbeddingTable,
-    aggregate,
     evaluate_embeddings,
+    knn,
     l2_normalize,
+    profiles,
     sample_eval_sets,
 )
-from women_player_embedding.features import CAT_FIELDS
+from women_player_embedding.features import CAT_FIELDS, load_player_metadata, side_of
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +44,6 @@ Y_FIELDS: tuple[str, ...] = ("y", "end_y")  # normalised to [0, 1] across the pi
 MIRROR_PAIRS: dict[str, tuple[tuple[str, str], ...]] = {
     "body_part": (("Left Foot", "Right Foot"), ("Left Hand", "Right Hand")),
 }
-SAMPLE_COLS = ["match_id", "player_id", "team_id", "minutes", "split", "is_sample"]
 
 
 def mirror_store(store: TokenStore) -> TokenStore:
@@ -70,20 +71,12 @@ def symmetrize(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return l2_normalize(l2_normalize(a) + l2_normalize(b)).astype(np.float32)
 
 
-def side_of(position: str) -> str:
-    p = str(position)
-    return "left" if "Left" in p else "right" if "Right" in p else "centre"
-
-
 def attribute_agreement(
     x: np.ndarray, labels: pd.Series, k: int, only: str | None = None
 ) -> tuple[float, float]:
     """(share of k nearest neighbours with the same label, share expected at random),
     over all players or only those whose label is `only`."""
-    z = l2_normalize(x)
-    sims = z @ z.T
-    np.fill_diagonal(sims, -np.inf)
-    nn = np.argsort(-sims, axis=1)[:, :k]
+    nn, _ = knn(x, k)
     lab = labels.astype(str).to_numpy()
     mask = np.ones(len(lab), dtype=bool) if only is None else lab == only
     same = lab[nn] == lab[:, None]
@@ -116,9 +109,6 @@ def embed_all(cfg: Config) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     return meta, *sample_vectors(run_config(cfg), store, rows)
 
 
-VARIANTS = ("symmetric", "full")  # foot/side-agnostic (default) | with foot and side
-
-
 def player_profiles(rcfg: Config, player_ids: pd.Series) -> dict[str, np.ndarray]:
     """L2-normalised season profiles per variant, rows in `player_ids` order.
 
@@ -130,12 +120,10 @@ def player_profiles(rcfg: Config, player_ids: pd.Series) -> dict[str, np.ndarray
     rows = np.flatnonzero((idx["is_sample"] & idx["player_id"].isin(player_ids)).to_numpy())
     raw, mirrored = sample_vectors(rcfg, store, rows)
     meta = idx.iloc[rows][["player_id", "minutes"]].reset_index(drop=True)
-    out = {}
-    for name, vecs in (("symmetric", symmetrize(raw, mirrored)), ("full", raw)):
-        prof = aggregate(EmbeddingTable(meta, vecs), ["player_id"])
-        order = pd.Series(np.arange(len(prof.meta)), index=prof.meta["player_id"])
-        out[name] = l2_normalize(prof.vecs[order.loc[player_ids.to_numpy()].to_numpy()])
-    return {k: v.astype(np.float32) for k, v in out.items()}
+    return {
+        name: l2_normalize(profiles(EmbeddingTable(meta, vecs), player_ids)).astype(np.float32)
+        for name, vecs in (("symmetric", symmetrize(raw, mirrored)), ("full", raw))
+    }
 
 
 SUMMARY: dict[str, str] = {
@@ -159,7 +147,7 @@ def run_mirror_eval(cfg: Config) -> dict[str, float]:
     from women_player_embedding.train import run_dir
 
     meta, raw, mirrored = embed_all(cfg)
-    players = pd.read_parquet(cfg.data.features_dir / "player_metadata.parquet")
+    players = load_player_metadata(cfg.data.features_dir)
     variants = {"raw": raw, "symmetric": symmetrize(raw, mirrored)}
     min_g = cfg.eval.min_gallery_minutes
     metrics: dict[str, float] = {}
@@ -185,9 +173,7 @@ def run_mirror_eval(cfg: Config) -> dict[str, float]:
     }
     k = cfg.eval.n_neighbors
     for name, vecs in variants.items():
-        prof = aggregate(EmbeddingTable(meta, vecs), ["player_id"])
-        order = pd.Series(np.arange(len(prof.meta)), index=prof.meta["player_id"])
-        x = prof.vecs[order.loc[pop["player_id"]].to_numpy()]
+        x = profiles(EmbeddingTable(meta, vecs), pop["player_id"])
         for a, labels in attrs.items():
             same, rnd = attribute_agreement(x, labels, k)
             metrics[f"{name}/nn/{a}"], metrics[f"{name}/nn/{a}_random"] = same, rnd

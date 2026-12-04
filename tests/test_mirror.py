@@ -4,11 +4,10 @@ import numpy as np
 import pandas as pd
 
 from women_player_embedding.dataset import TokenStore
-from women_player_embedding.features import CAT_FIELDS
+from women_player_embedding.features import CAT_FIELDS, side_of
 from women_player_embedding.mirror import (
     attribute_agreement,
     mirror_store,
-    side_of,
     symmetrize,
 )
 

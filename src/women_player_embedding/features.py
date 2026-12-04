@@ -217,6 +217,16 @@ DURATION_CAP_S = 20.0
 # --------------------------------------------------------------------------------------
 
 
+def load_player_metadata(features_dir: Path) -> pd.DataFrame:
+    return pd.read_parquet(features_dir / "player_metadata.parquet")
+
+
+def side_of(position: str) -> str:
+    """Pitch side of a StatsBomb position name: left / right / centre."""
+    p = str(position)
+    return "left" if "Left" in p else "right" if "Right" in p else "centre"
+
+
 def make_splits(matches: pd.DataFrame, train_frac: float, val_frac: float) -> pd.DataFrame:
     """Chronological split per competition: earliest matches train, latest test.
 

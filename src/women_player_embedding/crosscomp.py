@@ -36,18 +36,19 @@ from women_player_embedding.dataset import TokenStore
 from women_player_embedding.evaluate import (
     EmbeddingTable,
     LinearEraser,
-    aggregate,
     evaluate_embeddings,
-    gallery_players,
     l2_normalize,
     main_team,
     reid_metrics,
+    sample_eval_sets,
+    windows,
 )
 from women_player_embedding.features import (
     CAT_FIELDS,
     add_derived_columns,
     build_tokens,
     load_player_events,
+    load_player_metadata,
 )
 
 log = logging.getLogger(__name__)
@@ -170,18 +171,11 @@ def model_method(cfg: Config, xindex: pd.DataFrame) -> Method:
             f"{path} has {vecs.shape[1]}-d vectors but retrieval={cfg.train.retrieval} is "
             f"{expected}-d: re-run `wpe evaluate` with the same retrieval setting"
         )
-    samples = EmbeddingTable(s, vecs)
-    meta = pd.read_parquet(cfg.data.features_dir / "player_metadata.parquet")
-    gm = gallery_players(s, meta, cfg.eval.min_gallery_minutes)
-    train = samples.subset(
-        (s["split"] == "train") & s["is_sample"] & s["player_id"].isin(gm["player_id"])
+    meta = load_player_metadata(cfg.data.features_dir)
+    gallery, queries = sample_eval_sets(
+        EmbeddingTable(s, vecs), meta, "test", cfg.eval.min_gallery_minutes
     )
-    prof = aggregate(train, ["player_id"])
-    order = pd.Series(np.arange(len(prof.meta)), index=prof.meta["player_id"])
-    gm = gm[gm["player_id"].isin(order.index)].reset_index(drop=True)
-    gallery = EmbeddingTable(gm, prof.vecs[order.loc[gm["player_id"]].to_numpy()])
-    test = samples.subset((s["split"] == "test") & s["is_sample"])
-    club = EmbeddingTable(test.meta[[*KEY, "team_id", "minutes"]], test.vecs)
+    club = queries["match"]
 
     xstore = TokenStore.load(xcomp_data_config(cfg).features_dir)
     device = inference_device()
@@ -204,12 +198,6 @@ def with_squad_teams(gallery: EmbeddingTable, national: pd.Series) -> EmbeddingT
     meta = gallery.meta.copy()
     meta["team_id"] = meta["player_id"].map(national).fillna(-1).astype("int64")
     return EmbeddingTable(meta, gallery.vecs)
-
-
-def windows(q: EmbeddingTable, by: list[str]) -> EmbeddingTable:
-    w = aggregate(q, by)
-    w.meta["team_id"] = w.meta["player_id"].map(main_team(q.meta))
-    return w
 
 
 def xcomp_metrics(
@@ -253,7 +241,7 @@ def score_method(
         g = EmbeddingTable(gallery.meta, f(gallery.vecs))
         c = EmbeddingTable(club.meta, f(club.vecs))
         x = EmbeddingTable(xq.meta, f(xq.vecs))
-        club_queries = {"match": c, "window": windows(c, ["player_id"])}
+        club_queries = {"match": c, "window": windows(c)}
         out |= {f"{tag}/{k}": v for k, v in xcomp_metrics(g, c, x, cfg).items()}
         out |= {
             f"{tag}/{k}": v
@@ -317,7 +305,7 @@ def run_xcomp(cfg: Config) -> dict[str, float]:
 
 def xcomp_sizes(cfg: Config) -> pd.DataFrame:
     """How many gallery players appear in each tournament (for sizing the test)."""
-    meta = pd.read_parquet(cfg.data.features_dir / "player_metadata.parquet")
+    meta = load_player_metadata(cfg.data.features_dir)
     gallery = meta[meta["train_minutes"] >= cfg.eval.min_gallery_minutes]
     x = load_xcomp_index(cfg)
     x = x[x["is_sample"] & x["player_id"].isin(gallery["player_id"])]

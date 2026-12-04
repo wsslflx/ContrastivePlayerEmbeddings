@@ -19,30 +19,46 @@ shape checks on the model (debug runs only: it slows the hot path).
 from __future__ import annotations
 
 import argparse
+import importlib
 import logging
 import os
+from collections.abc import Callable
 from pathlib import Path
 
-from women_player_embedding.config import load_config
+from women_player_embedding.config import Config, load_config
 from women_player_embedding.utils import setup_logging
 
-COMMANDS = (
-    "download",
-    "build",
-    "prepare",
-    "features",
-    "baseline",
-    "train",
-    "evaluate",
-    "report",
-    "viz",
-    "profile",
-    "xcomp-prepare",
-    "xcomp",
-    "export",
-    "similar",
-    "mirror-eval",
-)
+Handler = Callable[[Config, list[str]], None]
+
+
+def _call(target: str, section: str | None = None) -> Handler:
+    """Handler running `module:function` on the config (or one of its sections). Imports
+    lazily, so light commands such as `similar` don't load torch."""
+    module, func = target.split(":")
+
+    def run(cfg: Config, _rest: list[str]) -> None:
+        fn = getattr(importlib.import_module(f"women_player_embedding.{module}"), func)
+        fn(getattr(cfg, section) if section else cfg)
+
+    return run
+
+
+def _prepare(cfg: Config, rest: list[str]) -> None:
+    for name in ("download", "build", "features"):
+        COMMANDS[name](cfg, rest)
+
+
+def _report(cfg: Config, _rest: list[str]) -> None:
+    from women_player_embedding.report import print_report
+
+    print_report(cfg.train.output_dir)
+
+
+def _xcomp_prepare(cfg: Config, _rest: list[str]) -> None:
+    from women_player_embedding.crosscomp import prepare_xcomp, xcomp_sizes
+
+    prepare_xcomp(cfg)
+    print(xcomp_sizes(cfg).to_string())
 
 
 def similar_parser() -> argparse.ArgumentParser:
@@ -70,9 +86,54 @@ def similar_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _similar(cfg: Config, rest: list[str]) -> None:
+    from women_player_embedding.index import (
+        PlayerIndex,
+        PlayerNotFound,
+        SimilarFilters,
+        format_result,
+    )
+
+    q = similar_parser().parse_args(rest)
+    filters = SimilarFilters(
+        leagues=tuple(q.league),
+        teams=tuple(q.team),
+        positions=tuple(p.upper() for p in q.position),
+        foot=q.foot,
+        side=q.side,
+        min_minutes=q.min_minutes,
+        exclude_same_team=q.exclude_same_team,
+    )
+    try:
+        index = PlayerIndex.load(cfg.export.output_dir, "full" if q.with_foot else "symmetric")
+        player, result = index.similar(q.player, q.k, filters)
+    except PlayerNotFound as err:
+        raise SystemExit(str(err)) from None
+    print(format_result(player, result, q.with_foot))
+
+
+COMMANDS: dict[str, Handler] = {
+    "download": _call("data:download", "data"),
+    "build": _call("data:build_parquet", "data"),
+    "features": _call("features:build_features"),
+    "prepare": _prepare,
+    "baseline": _call("baseline:run_baseline"),
+    "train": _call("train:train"),
+    "evaluate": _call("train:evaluate_run"),
+    "report": _report,
+    "viz": _call("viz:build_viz"),
+    "profile": _call("profile:run_profile"),
+    "xcomp-prepare": _xcomp_prepare,
+    "xcomp": _call("crosscomp:run_xcomp"),
+    "export": _call("index:build_export"),
+    "similar": _similar,
+    "mirror-eval": _call("mirror:run_mirror_eval"),
+}
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="wpe", description=__doc__)
-    parser.add_argument("command", choices=COMMANDS)
+    parser.add_argument("command", choices=list(COMMANDS))
     parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
     args, rest = parser.parse_known_args(argv)
     if rest and args.command != "similar":
@@ -94,84 +155,7 @@ def main(argv: list[str] | None = None) -> None:
         with install_import_hook("women_player_embedding.model", "beartype.beartype"):
             import women_player_embedding.model  # noqa: F401
 
-    if args.command in ("download", "prepare"):
-        from women_player_embedding.data import download
-
-        download(cfg.data)
-    if args.command in ("build", "prepare"):
-        from women_player_embedding.data import build_parquet
-
-        build_parquet(cfg.data)
-    if args.command in ("features", "prepare"):
-        from women_player_embedding.features import build_features
-
-        build_features(cfg)
-    if args.command == "baseline":
-        from women_player_embedding.baseline import run_baseline
-
-        run_baseline(cfg)
-    if args.command == "train":
-        from women_player_embedding.train import train
-
-        train(cfg)
-    if args.command == "evaluate":
-        from women_player_embedding.train import evaluate_run
-
-        evaluate_run(cfg)
-    if args.command == "report":
-        from women_player_embedding.report import print_report
-
-        print_report(cfg.train.output_dir)
-    if args.command == "viz":
-        from women_player_embedding.viz import build_viz
-
-        build_viz(cfg)
-    if args.command == "xcomp-prepare":
-        from women_player_embedding.crosscomp import prepare_xcomp, xcomp_sizes
-
-        prepare_xcomp(cfg)
-        print(xcomp_sizes(cfg).to_string())
-    if args.command == "xcomp":
-        from women_player_embedding.crosscomp import run_xcomp
-
-        run_xcomp(cfg)
-    if args.command == "export":
-        from women_player_embedding.index import build_export
-
-        build_export(cfg)
-    if args.command == "similar":
-        from women_player_embedding.index import (
-            PlayerIndex,
-            PlayerNotFound,
-            SimilarFilters,
-            format_result,
-        )
-
-        q = similar_parser().parse_args(rest)
-        filters = SimilarFilters(
-            leagues=tuple(q.league),
-            teams=tuple(q.team),
-            positions=tuple(p.upper() for p in q.position),
-            foot=q.foot,
-            side=q.side,
-            min_minutes=q.min_minutes,
-            exclude_same_team=q.exclude_same_team,
-        )
-        try:
-            variant = "full" if q.with_foot else "symmetric"
-            index = PlayerIndex.load(cfg.export.output_dir, variant)
-            player, result = index.similar(q.player, q.k, filters)
-        except PlayerNotFound as err:
-            raise SystemExit(str(err)) from None
-        print(format_result(player, result, q.with_foot))
-    if args.command == "mirror-eval":
-        from women_player_embedding.mirror import run_mirror_eval
-
-        run_mirror_eval(cfg)
-    if args.command == "profile":
-        from women_player_embedding.profile import run_profile
-
-        run_profile(cfg)
+    COMMANDS[args.command](cfg, rest)
 
 
 if __name__ == "__main__":

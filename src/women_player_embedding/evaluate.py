@@ -30,6 +30,9 @@ from sklearn.preprocessing import StandardScaler
 
 from women_player_embedding.config import EvalConfig
 
+# Per player-match columns every embedding table of samples carries.
+SAMPLE_COLS: list[str] = ["match_id", "player_id", "team_id", "minutes", "split", "is_sample"]
+
 
 @dataclass(frozen=True)
 class EmbeddingTable:
@@ -68,6 +71,29 @@ def aggregate(
     return EmbeddingTable(
         out_meta, (sums / out_meta[weight].to_numpy()[:, None]).astype(np.float32)
     )
+
+
+def profiles(samples: EmbeddingTable, player_ids: pd.Series) -> np.ndarray:
+    """Minutes-weighted player profiles (`aggregate`), rows in `player_ids` order."""
+    prof = aggregate(samples, ["player_id"])
+    order = pd.Series(np.arange(len(prof.meta)), index=prof.meta["player_id"])
+    return prof.vecs[order.loc[np.asarray(player_ids)].to_numpy()]
+
+
+def windows(queries: EmbeddingTable, by: Sequence[str] = ("player_id",)) -> EmbeddingTable:
+    """Pooled queries per group (e.g. a player's held-out matches), with her main team."""
+    w = aggregate(queries, by)
+    w.meta["team_id"] = w.meta["player_id"].map(main_team(queries.meta))
+    return w
+
+
+def knn(x: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+    """(indices, cosine similarities) of each row's k nearest other rows, most similar first."""
+    z = l2_normalize(x)
+    sims = z @ z.T
+    np.fill_diagonal(sims, -np.inf)
+    nn = np.argsort(-sims, axis=1, kind="stable")[:, :k]
+    return nn, np.take_along_axis(sims, nn, axis=1)
 
 
 def reid_metrics(
@@ -154,10 +180,7 @@ def probe_accuracy(x: np.ndarray, labels: pd.Series, folds: int, seed: int = 0) 
 
 def neighbour_shares(x: np.ndarray, groups: dict[str, pd.Series], k: int) -> dict[str, float]:
     """Share of k nearest neighbours (cosine, excluding self) that share each group label."""
-    z = l2_normalize(x)
-    sims = z @ z.T
-    np.fill_diagonal(sims, -np.inf)
-    nn = np.argsort(-sims, axis=1)[:, :k]
+    nn, _ = knn(x, k)
     out: dict[str, float] = {}
     n = len(x)
     for name, labels in groups.items():
@@ -264,15 +287,11 @@ def sample_eval_sets(
     gm = gallery_players(meta, metadata, min_gallery_minutes)
     in_gallery = meta["player_id"].isin(gm["player_id"])
     train = samples.subset((meta["split"] == "train") & meta["is_sample"] & in_gallery)
-    prof = aggregate(train, ["player_id"])
-    order = pd.Series(np.arange(len(prof.meta)), index=prof.meta["player_id"])
-    gm = gm[gm["player_id"].isin(order.index)].reset_index(drop=True)
-    gallery = EmbeddingTable(gm, prof.vecs[order.loc[gm["player_id"]].to_numpy()])
+    gm = gm[gm["player_id"].isin(train.meta["player_id"])].reset_index(drop=True)
+    gallery = EmbeddingTable(gm, profiles(train, gm["player_id"]))
 
     q = samples.subset((meta["split"] == split) & meta["is_sample"] & in_gallery)
     q_match = EmbeddingTable(
         q.meta[["match_id", "player_id", "team_id", "minutes"]].reset_index(drop=True), q.vecs
     )
-    window = aggregate(q, ["player_id"])
-    window.meta["team_id"] = window.meta["player_id"].map(main_team(q.meta))
-    return gallery, {"match": q_match, "window": window}
+    return gallery, {"match": q_match, "window": windows(q)}

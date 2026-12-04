@@ -36,13 +36,15 @@ from women_player_embedding.dataset import (
     collate,
 )
 from women_player_embedding.evaluate import (
+    SAMPLE_COLS,
     EmbeddingTable,
     evaluate_embeddings,
     sample_eval_sets,
     summary_table,
 )
+from women_player_embedding.features import load_player_metadata
 from women_player_embedding.model import EventEncoder, LeagueAdversary, supcon_loss
-from women_player_embedding.utils import git_info, resolve_wandb_mode, seed_everything
+from women_player_embedding.utils import git_info, init_wandb, seed_everything
 
 log = logging.getLogger(__name__)
 
@@ -118,7 +120,7 @@ def build_components(
     if store is None:
         store = TokenStore.load(cfg.data.features_dir)
     if metadata is None:
-        metadata = pd.read_parquet(cfg.data.features_dir / "player_metadata.parquet")
+        metadata = load_player_metadata(cfg.data.features_dir)
 
     idx = store.index
     rows = np.flatnonzero(((idx["split"] == "train") & idx["is_sample"]).to_numpy())
@@ -255,9 +257,7 @@ def evaluate_model(
     keep = idx["is_sample"].to_numpy() & idx["split"].isin(("train", *splits)).to_numpy()
     rows = np.flatnonzero(keep)
     rep, z = embed_rows(model, store, rows, cfg.features.max_len, cfg.train.eval_batch_size, device)
-    meta = idx.iloc[rows][
-        ["match_id", "player_id", "team_id", "minutes", "split", "is_sample"]
-    ].reset_index(drop=True)
+    meta = idx.iloc[rows][SAMPLE_COLS].reset_index(drop=True)
     tables = {"pre_head": EmbeddingTable(meta, rep), "post_head": EmbeddingTable(meta, z)}
     metrics: dict[str, float] = {}
     for name, table in tables.items():
@@ -307,19 +307,7 @@ def save_last(c: Components, cfg: Config, state: dict[str, Any]) -> None:
 
 
 def _init_wandb(cfg: Config, accelerator: Accelerator, job_type: str) -> Any:
-    if not accelerator.is_main_process:
-        return None
-    import wandb
-
-    return wandb.init(
-        project=cfg.wandb.project,
-        entity=cfg.wandb.entity,
-        name=cfg.run_name if job_type == "train" else f"{cfg.run_name}-{job_type}",
-        mode=resolve_wandb_mode(cfg.wandb.mode),
-        job_type=job_type,
-        tags=list(cfg.wandb.tags),
-        config={**cfg.model_dump(mode="json"), "git": git_info()},
-    )
+    return init_wandb(cfg, job_type) if accelerator.is_main_process else None
 
 
 # --------------------------------------------------------------------------------------
@@ -459,7 +447,7 @@ def evaluate_run(
     """Score `best/` of `cfg.run_name` on val + test; write metrics and embeddings."""
     store = store or TokenStore.load(cfg.data.features_dir)
     if metadata is None:
-        metadata = pd.read_parquet(cfg.data.features_dir / "player_metadata.parquet")
+        metadata = load_player_metadata(cfg.data.features_dir)
     acc = Accelerator(mixed_precision="no")
     model = acc.prepare(load_best(cfg, store))
     metrics, tables = evaluate_model(model, store, metadata, cfg, ("val", "test"), acc.device)

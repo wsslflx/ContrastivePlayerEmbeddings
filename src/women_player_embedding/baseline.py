@@ -26,11 +26,12 @@ from women_player_embedding.evaluate import (
     main_team,
     summary_table,
 )
-from women_player_embedding.utils import git_info, resolve_wandb_mode
+from women_player_embedding.features import PITCH_X, PITCH_Y, load_player_metadata
+from women_player_embedding.utils import init_wandb
 
 log = logging.getLogger(__name__)
 
-GOAL_X, GOAL_Y = 120.0, 40.0
+GOAL_X, GOAL_Y = PITCH_X, PITCH_Y / 2
 TOUCH_TYPES = frozenset(
     {
         "Pass",
@@ -79,9 +80,9 @@ def _in_box(x: pd.Series, y: pd.Series) -> pd.Series:
 
 def _grid_cells(x: pd.Series, y: pd.Series, gx: int, gy: int, fold: bool) -> pd.Series:
     """Flat cell id on a gx * gy grid. `fold` maps y to distance from the centre line."""
-    yy = (y - 40).abs() * 2 if fold else y  # folded y in [0, 80] as well
-    ix = (x / 120 * gx).astype(int).clip(0, gx - 1)
-    iy = (yy / 80 * gy).astype(int).clip(0, gy - 1)
+    yy = (y - GOAL_Y).abs() * 2 if fold else y  # folded y in [0, PITCH_Y] as well
+    ix = (x / PITCH_X * gx).astype(int).clip(0, gx - 1)
+    iy = (yy / PITCH_Y * gy).astype(int).clip(0, gy - 1)
     return ix * gy + iy
 
 
@@ -147,9 +148,18 @@ def count_table(e: pd.DataFrame, player_matches: pd.DataFrame, cfg: BaselineConf
     c["dribble"] = dr
     c["dribble_complete"] = dr & (e["outcome"] == "Dribble:Complete")
 
-    sh = (t == "Shot") & open_play
+    # Output stats over all phases (set pieces included), for the readable season stats.
+    any_shot = t == "Shot"
+    xg = e["shot_statsbomb_xg"].fillna(0)
+    c["shots_all"] = any_shot
+    c["goals"] = any_shot & (e["outcome"] == "Shot:Goal")
+    c["npxg"] = (any_shot & (e["shot_type"] != "Penalty")) * xg
+    c["assists"] = (t == "Pass") & e["pass_goal_assist"].fillna(False).astype(bool)
+    c["key_passes"] = (t == "Pass") & e["pass_shot_assist"].fillna(False).astype(bool)
+
+    sh = any_shot & open_play
     c["shot"] = sh
-    c["shot_xg_sum"] = sh * e["shot_statsbomb_xg"].fillna(0)
+    c["shot_xg_sum"] = sh * xg
     c["shot_dist_sum"] = sh * d0.fillna(0)
     c["shot_head"] = sh & (e["body_part"] == "Head")
     c["shot_first_time"] = sh & e["shot_first_time"]
@@ -326,7 +336,7 @@ def load_counts(cfg: Config) -> tuple[pd.DataFrame, pd.DataFrame]:
     pm = pd.read_parquet(cfg.data.processed_dir / "player_matches.parquet")
     splits = pd.read_parquet(fdir / "splits.parquet")
     tokens = pd.read_parquet(fdir / "token_index.parquet", columns=[*KEY, "is_sample"])
-    meta = pd.read_parquet(fdir / "player_metadata.parquet")
+    meta = load_player_metadata(fdir)
     counts = count_table(e, pm, cfg.baseline)
     counts = counts.merge(splits[["match_id", "split"]], on="match_id").merge(
         tokens, on=KEY, how="left"
@@ -344,6 +354,16 @@ def fit_baseline(
     g_counts = pool(train[train["player_id"].isin(gallery_meta["player_id"])], ["player_id"])
     g_counts = g_counts.set_index("player_id").loc[gallery_meta["player_id"]].reset_index()
     return BaselineEmbedder(cfg.baseline).fit(g_counts), gallery_meta, g_counts
+
+
+def season_baseline(cfg: Config, player_ids: pd.Series) -> tuple[BaselineEmbedder, pd.DataFrame]:
+    """Baseline fitted as in evaluation (train profiles) + pooled counts over all club
+    matches per player, indexed by player_id in `player_ids` order. One count-table pass feeds
+    the baseline vectors, the style features and the readable season stats."""
+    counts, meta = load_counts(cfg)
+    embedder, _, _ = fit_baseline(cfg, counts, meta)
+    season = pool(counts[counts["player_id"].isin(player_ids)], ["player_id"])
+    return embedder, season.set_index("player_id").reindex(np.asarray(player_ids)).fillna(0.0)
 
 
 def run_baseline(cfg: Config) -> dict[str, float]:
@@ -392,21 +412,7 @@ def run_baseline(cfg: Config) -> dict[str, float]:
         "neighbours: %s",
         {k: round(v, 3) for k, v in metrics.items() if k.startswith("test/neighbours/")},
     )
-    _log_wandb(cfg, metrics)
-    return metrics
-
-
-def _log_wandb(cfg: Config, metrics: dict[str, float]) -> None:
-    import wandb
-
-    run = wandb.init(
-        project=cfg.wandb.project,
-        entity=cfg.wandb.entity,
-        name=f"{cfg.run_name}-baseline",
-        mode=resolve_wandb_mode(cfg.wandb.mode),
-        job_type="baseline",
-        tags=[*cfg.wandb.tags, "baseline"],
-        config={**cfg.model_dump(mode="json"), "git": git_info()},
-    )
+    run = init_wandb(cfg, "baseline", tags=("baseline",))
     run.summary.update(metrics)
     run.finish()
+    return metrics

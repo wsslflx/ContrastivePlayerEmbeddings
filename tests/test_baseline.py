@@ -85,3 +85,44 @@ def test_embedder_fit_transform(mode: Literal["shares", "per90"], side_agnostic:
     # left-foot share feature separates the two players
     f = emb.features(pool(c, ["player_id"]))
     assert f["pass_left_foot_share"].iloc[0] > 0.8 > 0.2 > f["pass_left_foot_share"].iloc[1]
+
+
+def test_count_table_output_stats_include_set_pieces_but_not_penalty_xg() -> None:
+    e = make_events(
+        [
+            {
+                "type": "Shot",
+                "shot_type": "Open Play",
+                "shot_outcome": "Goal",
+                "shot_statsbomb_xg": 0.3,
+            },
+            {
+                "type": "Shot",
+                "shot_type": "Penalty",
+                "shot_outcome": "Goal",
+                "shot_statsbomb_xg": 0.78,
+            },
+            {
+                "type": "Pass",
+                "pass_goal_assist": True,
+                "pass_shot_assist": True,
+                "pass_end_location_x": 100.0,
+                "pass_end_location_y": 40.0,
+            },
+            {
+                "type": "Pass",
+                "player_id": 200,
+                "pass_shot_assist": True,
+                "pass_end_location_x": 100.0,
+                "pass_end_location_y": 40.0,
+            },
+        ]
+    )
+    pm = pd.DataFrame(
+        {"match_id": [1, 1], "player_id": [100, 200], "team_id": [10, 10], "minutes": [90.0] * 2}
+    )
+    c = count_table(add_derived_columns(e), pm, BaselineConfig()).set_index("player_id")
+    assert c.loc[100, "goals"] == 2 and c.loc[100, "shots_all"] == 2  # penalty counts
+    assert np.isclose(c.loc[100, "npxg"], 0.3)  # ... but not in non-penalty xG
+    assert c.loc[100, "shot"] == 1  # the open-play shot count stays open play only
+    assert c.loc[100, "assists"] == 1 and c.loc[200, "key_passes"] == 1

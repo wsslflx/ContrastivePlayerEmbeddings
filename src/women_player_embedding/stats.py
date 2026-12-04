@@ -1,5 +1,8 @@
 """Readable season stats per player (club matches, all splits), for the viz and the export.
 
+Computed from the pooled count table (`baseline.count_table` / `season_baseline`), so the
+readable stats, the style features and the baseline vectors share one pass over the events.
+
 Event data only: StatsBomb's open data has no tracking, so there is no running distance.
 The closest measure is distance carried with the ball (carry start -> end). Coordinates are
 yards on a 120 x 80 pitch; distances are converted to metres.
@@ -17,7 +20,6 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
-from women_player_embedding.baseline import KEY, count_table, pool
 from women_player_embedding.config import Config
 
 YARD_M = 0.9144
@@ -70,37 +72,6 @@ STATS: tuple[Stat, ...] = (
 )
 
 
-def extra_counts(e: pd.DataFrame) -> pd.DataFrame:
-    """Counts `count_table` lacks: all shots incl. set pieces, goals, npxG, assists."""
-    t = e["type"]
-    shot = t == "Shot"
-    pen = shot & (e["shot_type"] == "Penalty")
-    is_pass = t == "Pass"
-    xg = pd.to_numeric(e["shot_statsbomb_xg"], errors="coerce").fillna(0)
-    c = pd.DataFrame(
-        {
-            "shots_all": shot,
-            "goals": shot & (e["outcome"] == "Shot:Goal"),
-            "npxg": (shot & ~pen) * xg,
-            "assists": is_pass & e["pass_goal_assist"].fillna(False).astype(bool),
-            "key_passes": is_pass & e["pass_shot_assist"].fillna(False).astype(bool),
-        }
-    ).astype(float)
-    c[KEY] = e[KEY].to_numpy()
-    return c.groupby(KEY, sort=True).sum().reset_index()
-
-
-def season_counts(cfg: Config, player_ids: pd.Series) -> pd.DataFrame:
-    """Pooled counts per player over all club matches (index = player_id)."""
-    fdir = cfg.data.features_dir
-    e = pd.read_parquet(fdir / "events_clean.parquet")
-    e = e[e["player_id"].isin(player_ids)]
-    pm = pd.read_parquet(cfg.data.processed_dir / "player_matches.parquet")
-    pm = pm[pm["player_id"].isin(player_ids)]
-    counts = count_table(e, pm, cfg.baseline).merge(extra_counts(e), on=KEY, how="left")
-    return pool(counts.fillna(0.0), ["player_id"]).set_index("player_id")
-
-
 def stat_values(counts: pd.DataFrame) -> pd.DataFrame:
     """Readable stats from pooled counts (rows = players, columns = STATS keys)."""
     minutes = counts["minutes"].clip(lower=1.0)
@@ -136,11 +107,10 @@ def touch_heatmap(counts: pd.DataFrame, cfg: Config) -> pd.DataFrame:
 
 
 def player_stats(
-    cfg: Config, players: pd.DataFrame
+    cfg: Config, players: pd.DataFrame, season: pd.DataFrame
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """(values, percentiles within position group, touch heatmap), rows in `players` order."""
-    ids = players["player_id"]
-    counts = season_counts(cfg, ids).reindex(ids.to_numpy()).fillna(0.0)
-    values = stat_values(counts)
+    """(values, percentiles within position group, touch heatmap) from pooled season counts
+    (`baseline.season_baseline`, indexed by player_id in `players` order)."""
+    values = stat_values(season)
     pct = percentiles(values, players.set_index("player_id")["position_group"].astype(str))
-    return values, pct.reindex(values.index), touch_heatmap(counts, cfg)
+    return values, pct.reindex(values.index), touch_heatmap(season, cfg)

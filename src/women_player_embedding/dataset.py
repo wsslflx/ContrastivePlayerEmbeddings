@@ -22,9 +22,10 @@ from torch import Tensor
 from torch.utils.data import Dataset, Sampler
 
 from women_player_embedding.config import TrainConfig
+from women_player_embedding.features import CONT_FIELDS, PITCH_X, PITCH_Y
 
 COORD_FIELDS: tuple[str, ...] = ("x", "y", "end_x", "end_y")
-PITCH_SCALE: dict[str, float] = {"x": 120.0, "y": 80.0, "end_x": 120.0, "end_y": 80.0}
+PITCH_SCALE: dict[str, float] = {"x": PITCH_X, "y": PITCH_Y, "end_x": PITCH_X, "end_y": PITCH_Y}
 
 
 @dataclass(frozen=True)
@@ -72,8 +73,6 @@ def synthetic_store(
     seed: int = 0,
 ) -> TokenStore:
     """Small fake store for tests/profiling: each player has a stable event-type mix and zone."""
-    from women_player_embedding.features import CONT_FIELDS
-
     rng = np.random.default_rng(seed)
     cats, conts, rows, offset = [], [], [], 0
     n_cont = len(CONT_FIELDS)

@@ -1,6 +1,7 @@
 """Interactive map of the player embedding spaces (baseline and model) as one HTML file.
 
-Population: players with at least `eval.min_gallery_minutes` minutes over the whole season.
+Population: players with at least `export.min_minutes` minutes over the whole season (the
+same players as the export).
 Each player's vector pools all of her qualifying matches (train + val + test): this is an
 exploration view, not an evaluation, so no split is held out here.
 
@@ -23,10 +24,10 @@ import numpy as np
 import pandas as pd
 from sklearn.decomposition import PCA
 
-from women_player_embedding.baseline import fit_baseline, load_counts, pool
+from women_player_embedding.baseline import season_baseline
 from women_player_embedding.config import Config
-from women_player_embedding.evaluate import l2_normalize
-from women_player_embedding.features import POSITION_GROUP_ORDER
+from women_player_embedding.evaluate import knn, l2_normalize
+from women_player_embedding.features import POSITION_GROUP_ORDER, load_player_metadata
 from women_player_embedding.stats import STATS, player_stats
 from women_player_embedding.train import run_dir
 
@@ -42,15 +43,6 @@ def population(meta: pd.DataFrame, min_minutes: float) -> pd.DataFrame:
         keep["position_group"], categories=[*POSITION_GROUP_ORDER, "UNK"]
     )
     return keep.sort_values(["position_group", "player_name"]).reset_index(drop=True)
-
-
-def baseline_vectors(cfg: Config, players: pd.Series) -> np.ndarray:
-    """Baseline fitted exactly as in evaluation (train profiles), applied to full seasons."""
-    counts, meta = load_counts(cfg)
-    embedder, _, _ = fit_baseline(cfg, counts, meta)
-    season = pool(counts[counts["player_id"].isin(players)], ["player_id"])
-    season = season.set_index("player_id").loc[players.to_numpy()].reset_index()
-    return embedder.transform(season)
 
 
 def projections(x: np.ndarray, seed: int = 0) -> dict[str, Any]:
@@ -76,11 +68,8 @@ def projections(x: np.ndarray, seed: int = 0) -> dict[str, Any]:
 
 
 def neighbours(x: np.ndarray, k: int) -> tuple[list[list[int]], list[list[float]]]:
-    z = l2_normalize(x)
-    sims = z @ z.T
-    np.fill_diagonal(sims, -np.inf)
-    nn = np.argsort(-sims, axis=1)[:, :k]
-    return nn.tolist(), np.round(np.take_along_axis(sims, nn, axis=1), 3).tolist()
+    nn, sims = knn(x, k)
+    return nn.tolist(), np.round(sims, 3).tolist()
 
 
 def space_payload(name: str, label: str, x: np.ndarray) -> dict[str, Any]:
@@ -97,8 +86,8 @@ def _rows(df: pd.DataFrame, decimals: int) -> list[list[float | None]]:
     return [[None if np.isnan(v) else float(v) for v in row] for row in arr]
 
 
-def stats_payload(cfg: Config, players: pd.DataFrame) -> dict[str, Any]:
-    values, pct, heat = player_stats(cfg, players)
+def stats_payload(cfg: Config, players: pd.DataFrame, season: pd.DataFrame) -> dict[str, Any]:
+    values, pct, heat = player_stats(cfg, players, season)
     return {
         "defs": [{"key": s.key, "label": s.label, "group": s.group, "fmt": s.fmt} for s in STATS],
         "values": _rows(values, 2),
@@ -109,11 +98,11 @@ def stats_payload(cfg: Config, players: pd.DataFrame) -> dict[str, Any]:
 
 
 def build_viz(cfg: Config, out: Path | None = None) -> Path:
-    meta = pd.read_parquet(cfg.data.features_dir / "player_metadata.parquet")
-    players = population(meta, cfg.eval.min_gallery_minutes)
+    players = population(load_player_metadata(cfg.data.features_dir), cfg.export.min_minutes)
     ids = players["player_id"]
+    embedder, season = season_baseline(cfg, ids)
 
-    spaces = [space_payload("baseline", "Stats baseline", baseline_vectors(cfg, ids))]
+    spaces = [space_payload("baseline", "Stats baseline", embedder.transform(season))]
     best = run_dir(cfg) / "best" / "model.safetensors"
     if best.exists():
         from women_player_embedding.index import run_config
@@ -130,7 +119,7 @@ def build_viz(cfg: Config, out: Path | None = None) -> Path:
 
     payload = {
         "generated": date.today().isoformat(),
-        "min_minutes": cfg.eval.min_gallery_minutes,
+        "min_minutes": cfg.export.min_minutes,
         "players": [
             {
                 "id": int(r["player_id"]),
@@ -145,7 +134,7 @@ def build_viz(cfg: Config, out: Path | None = None) -> Path:
             for r in players.to_dict("records")
         ],
         "spaces": spaces,
-        "stats": stats_payload(cfg, players),
+        "stats": stats_payload(cfg, players, season),
     }
     out = out or cfg.train.output_dir / "viz" / "player_space.html"
     out.parent.mkdir(parents=True, exist_ok=True)

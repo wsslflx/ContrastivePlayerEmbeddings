@@ -1,4 +1,4 @@
-"""Small shared helpers: logging, seeding, git provenance."""
+"""Small shared helpers: logging, seeding, git provenance, W&B runs."""
 
 from __future__ import annotations
 
@@ -6,11 +6,12 @@ import logging
 import os
 import subprocess
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-import numpy as np
-import torch
 from accelerate.utils import set_seed
+
+if TYPE_CHECKING:
+    from women_player_embedding.config import Config
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
@@ -19,21 +20,9 @@ def setup_logging(level: int = logging.INFO) -> None:
     logging.basicConfig(level=level, format=LOG_FORMAT)
 
 
-def seed_everything(seed: int) -> torch.Generator:
-    """Seed python/numpy/torch (all devices) and return a generator for DataLoaders."""
+def seed_everything(seed: int) -> None:
+    """Seed python/numpy/torch on all devices (DataLoaders run without workers)."""
     set_seed(seed)
-    g = torch.Generator()
-    g.manual_seed(seed)
-    return g
-
-
-def seed_worker(worker_id: int) -> None:
-    """DataLoader `worker_init_fn`: derive numpy/python seeds from torch's per-worker seed."""
-    import random
-
-    worker_seed = torch.initial_seed() % 2**32
-    np.random.seed(worker_seed)  # noqa: NPY002  (seeds the legacy global RNG on purpose)
-    random.seed(worker_seed)
 
 
 def git_info(repo: Path | None = None) -> dict[str, str | bool | None]:
@@ -79,3 +68,18 @@ def resolve_wandb_mode(configured: str | None) -> WandbMode:
         )
         return "offline"
     return mode
+
+
+def init_wandb(cfg: Config, job_type: str, tags: tuple[str, ...] = ()) -> Any:
+    """W&B run named `<run_name>` (train) or `<run_name>-<job_type>`, config + git logged."""
+    import wandb
+
+    return wandb.init(
+        project=cfg.wandb.project,
+        entity=cfg.wandb.entity,
+        name=cfg.run_name if job_type == "train" else f"{cfg.run_name}-{job_type}",
+        mode=resolve_wandb_mode(cfg.wandb.mode),
+        job_type=job_type,
+        tags=[*cfg.wandb.tags, *tags],
+        config={**cfg.model_dump(mode="json"), "git": git_info()},
+    )
