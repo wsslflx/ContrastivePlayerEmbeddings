@@ -8,6 +8,17 @@ Data: StatsBomb Open Data, 2023/24 women's leagues (WSL, Serie A Women, Frauen-B
 Liga F) and NWSL 2023. That is 771 matches, event data only (none of these seasons has 360
 freeze frames).
 
+[![Open the interactive player map](https://img.shields.io/badge/%E2%96%B6%20Open-the%20interactive%20player%20map-2a78d6?style=for-the-badge)](https://wsslflx.github.io/ContrastivePlayerEmbeddings/)
+
+[![Player map: Alexia Putellas and her ten most similar players](imgs/player-map.png)](https://wsslflx.github.io/ContrastivePlayerEmbeddings/#player=10143&tab=nn)
+
+The map runs in the browser with nothing to install: search a player, see her ten most similar
+players in each embedding, her season stats with percentiles and touch map, and compare her
+with any neighbour.
+
+<img src="imgs/statsbomb-logo.png" alt="StatsBomb" height="28"> Data: StatsBomb Open Data (see
+[licence](#data-source-and-licence)).
+
 ## Quickstart
 
 ```bash
@@ -203,15 +214,17 @@ to the stats baseline.
 
 ## Data source and licence
 
-<!-- StatsBomb logo (required by licence §1.4): download it from https://statsbomb.com/media-pack/,
-     save it as docs/statsbomb-logo.png and uncomment the next line.
-<img src="docs/statsbomb-logo.png" alt="StatsBomb" height="40">
--->
+<img src="imgs/statsbomb-logo.png" alt="StatsBomb" height="40">
 
 
 Data provided by [StatsBomb](https://github.com/statsbomb/open-data) under the
 [StatsBomb Public Data User Agreement](https://github.com/statsbomb/open-data/blob/master/LICENSE.pdf).
 Data and analysis are for non-commercial research use. The data itself must not be
 redistributed (it is not in this repository), and any published analysis must credit
-StatsBomb with their logo. The same applies to everything under `outputs/` (visualisation,
-export): it is derived from the data, so keep it local.
+StatsBomb with their logo.
+
+The [published player map](https://wsslflx.github.io/ContrastivePlayerEmbeddings/) is such an analysis: it holds aggregated
+season stats, percentiles, 2D/3D projections and neighbour lists, with the StatsBomb logo and
+attribution, but no event data and no embedding vectors. `scripts/publish_viz.sh` runs
+`viz.check_publishable` before anything is uploaded. Everything else under `outputs/`
+(the Parquet export with embeddings, checkpoints, metrics) and `data/` stays local.

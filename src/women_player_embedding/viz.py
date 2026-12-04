@@ -8,14 +8,18 @@ exploration view, not an evaluation, so no split is held out here.
 Projections (PCA 2D/3D, UMAP 2D) are only for looking. The neighbour lists are computed with
 cosine similarity in the full embedding space, which is what retrieval will use.
 
-The page is written to `outputs/viz/player_space.html` and stays local: it contains values
-derived from StatsBomb data, which must not be redistributed.
+The page is written to `outputs/viz/player_space.html`. It holds aggregated analysis only
+(season stats, percentiles, projections, neighbour lists: no events, no embedding vectors) and
+carries the StatsBomb logo and attribution, so it can be published as analysis
+(`scripts/publish_viz.sh`, GitHub Pages). `check_publishable` enforces that before upload.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import re
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -35,6 +39,12 @@ log = logging.getLogger(__name__)
 
 TEMPLATE = Path(__file__).with_name("viz_template.html")
 N_NEIGHBOURS = 10
+# Everything the published page may contain (checked by `check_publishable`).
+PAYLOAD_KEYS = {"generated", "min_minutes", "repo_url", "players", "spaces", "stats"}
+SPACE_KEYS = {"key", "label", "dim", "nn", "sims", "pca2", "pca3", "umap2", "pca_var"}
+PLAYER_KEYS = {"id", "name", "team", "league", "pos", "position", "foot", "minutes"}
+STATS_KEYS = {"defs", "values", "pct", "heat", "grid"}
+MAX_PROJECTION_DIM = 3
 
 
 def population(meta: pd.DataFrame, min_minutes: float) -> pd.DataFrame:
@@ -97,6 +107,49 @@ def stats_payload(cfg: Config, players: pd.DataFrame, season: pd.DataFrame) -> d
     }
 
 
+def logo_data_uri(path: Path) -> str:
+    """The StatsBomb logo inlined, so the page stays one self-contained file ("" if absent)."""
+    if not path.exists():
+        log.warning("StatsBomb logo %s missing: the page can't be published without it", path)
+        return ""
+    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
+
+
+def read_payload(page: str) -> dict[str, Any]:
+    match = re.search(r"const DATA = (\{.*?\});\n", page, re.S)
+    if match is None:
+        raise ValueError("no embedded DATA payload found")
+    return json.loads(match.group(1).replace("<\\/", "</"))
+
+
+def check_publishable(path: Path) -> None:
+    """Fail unless the page is safe to publish: StatsBomb logo + attribution present and the
+    payload holds only the aggregated fields we intend to share (no events, no embedding
+    vectors beyond 2D/3D projections)."""
+    page = path.read_text()
+    problems = []
+    if 'src="data:image/png;base64,' not in page:
+        problems.append("StatsBomb logo not embedded (viz.logo)")
+    if "StatsBomb Public Data User Agreement" not in page:
+        problems.append("attribution text missing")
+    data = read_payload(page)
+    if set(data) != PAYLOAD_KEYS:
+        problems.append(f"unexpected payload keys: {sorted(set(data) ^ PAYLOAD_KEYS)}")
+    for sp in data.get("spaces", []):
+        if set(sp) - SPACE_KEYS:
+            problems.append(f"space {sp.get('key')}: extra fields {sorted(set(sp) - SPACE_KEYS)}")
+        for view in ("pca2", "pca3", "umap2"):
+            if any(len(row) > MAX_PROJECTION_DIM for row in sp.get(view, [])):
+                problems.append(f"space {sp.get('key')}: {view} has more than 3 dimensions")
+    if any(set(p) - PLAYER_KEYS for p in data.get("players", [])):
+        problems.append("player records carry unexpected fields")
+    if set(data.get("stats", {})) - STATS_KEYS:
+        problems.append("stats payload carries unexpected fields")
+    if problems:
+        raise ValueError(f"{path} is not publishable:\n- " + "\n- ".join(problems))
+    log.info("%s is publishable (%.1f MB, %d players)", path, len(page) / 1e6, len(data["players"]))
+
+
 def build_viz(cfg: Config, out: Path | None = None) -> Path:
     players = population(load_player_metadata(cfg.data.features_dir), cfg.export.min_minutes)
     ids = players["player_id"]
@@ -120,6 +173,7 @@ def build_viz(cfg: Config, out: Path | None = None) -> Path:
     payload = {
         "generated": date.today().isoformat(),
         "min_minutes": cfg.export.min_minutes,
+        "repo_url": cfg.viz.repo_url,
         "players": [
             {
                 "id": int(r["player_id"]),
@@ -139,6 +193,7 @@ def build_viz(cfg: Config, out: Path | None = None) -> Path:
     out = out or cfg.train.output_dir / "viz" / "player_space.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     data = json.dumps(payload, separators=(",", ":")).replace("</", "<\\/")
-    out.write_text(TEMPLATE.read_text().replace("/*__DATA__*/null", data))
+    page = TEMPLATE.read_text().replace("/*__DATA__*/null", data)
+    out.write_text(page.replace("/*__LOGO__*/", logo_data_uri(cfg.viz.logo)))
     log.info("Wrote %s (%d players, spaces: %s)", out, len(players), [s["key"] for s in spaces])
     return out

@@ -1,4 +1,4 @@
-.PHONY: export setup check test test-all data features baseline baseline-ablations train evaluate report sweep viz profile sweep-m3 xcomp-prepare xcomp
+.PHONY: publish-viz export setup check test test-all data features baseline baseline-ablations train evaluate report sweep viz profile sweep-m3 xcomp-prepare xcomp
 
 CONFIG ?= configs/default.yaml
 
@@ -56,6 +56,9 @@ viz:  # outputs/viz/player_space.html for run_name (e.g. WPE_RUN_NAME=m2-default
 
 export:  # player index + Parquet export from export.model_run -> outputs/export
 	uv run wpe export --config $(CONFIG)
+
+publish-viz:  # build + check the map; add PUSH=1 to publish it to GitHub Pages (gh-pages)
+	./scripts/publish_viz.sh $(if $(PUSH),--push,)
 
 profile:
 	uv run wpe profile --config $(CONFIG)

@@ -190,6 +190,14 @@ class ExportConfig(_Frozen):
     output_dir: Path = Path("outputs/export")
 
 
+class VizConfig(_Frozen):
+    """Interactive player map (`wpe viz`), also published to GitHub Pages."""
+
+    # StatsBomb logo, embedded into the page (required attribution, licence 1.4).
+    logo: Path = Path("imgs/statsbomb-logo.png")
+    repo_url: str = "https://github.com/wsslflx/ContrastivePlayerEmbeddings"
+
+
 class WandbConfig(_Frozen):
     project: str = "women-player-embedding"
     entity: str | None = None
@@ -234,6 +242,7 @@ class Config(BaseSettings):
     train: TrainConfig = TrainConfig()
     xcomp: XCompConfig = XCompConfig()
     export: ExportConfig = ExportConfig()
+    viz: VizConfig = VizConfig()
     wandb: WandbConfig = WandbConfig()
     profile: ProfileConfig = ProfileConfig()
 

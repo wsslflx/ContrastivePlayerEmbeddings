@@ -62,7 +62,13 @@ body {
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 .wrap { max-width: 1400px; margin: 0 auto; padding: 20px 16px 32px; }
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 header h1 { font-size: 20px; margin: 0 0 4px; font-weight: 650; }
+.credit { display: flex; align-items: center; gap: 8px; flex: none; font-size: 12px; color: var(--text-muted); }
+.credit a { display: inline-flex; padding: 4px 8px; border-radius: 6px; background: #ffffff; }
+.credit img { height: 22px; width: auto; display: block; }
+footer a { color: inherit; }
+@media (max-width: 600px) { header { flex-direction: column; } }
 header p { margin: 0; color: var(--text-secondary); }
 .controls {
   display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end;
@@ -146,8 +152,12 @@ footer { margin-top: 16px; font-size: 12px; color: var(--text-muted); }
 <body>
 <div class="wrap">
   <header>
+    <div>
     <h1>Player style space</h1>
     <p id="subtitle"></p>
+    </div>
+    <div class="credit" id="credit"><span>Data</span>
+      <a href="https://statsbomb.com" target="_blank" rel="noopener"><img alt="StatsBomb" src="/*__LOGO__*/"></a></div>
   </header>
 
   <div class="controls">
@@ -178,8 +188,11 @@ footer { margin-top: 16px; font-size: 12px; color: var(--text-muted); }
   </div>
 
   <footer>
-    Data: StatsBomb Open Data (women's leagues release). Local analysis file; the StatsBomb
-    licence forbids redistributing the data, and published analysis must carry the StatsBomb logo.
+    Data: <a href="https://github.com/statsbomb/open-data" target="_blank" rel="noopener">StatsBomb Open Data</a>
+    (2023/24 WSL, Serie A Women, Frauen-Bundesliga, Liga F; NWSL 2023), used under the
+    <a href="https://github.com/statsbomb/open-data/blob/master/LICENSE.pdf" target="_blank"
+      rel="noopener">StatsBomb Public Data User Agreement</a>. Non-commercial research project; event data only, no tracking data.
+    <span id="repo-link"></span>
   </footer>
 </div>
 
@@ -209,6 +222,11 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 document.getElementById("subtitle").textContent =
   `${P.length} players with ≥ ${DATA.min_minutes} minutes across WSL, Serie A, Frauen-Bundesliga, ` +
   `Liga F (2023/24) and NWSL (2023). Generated ${DATA.generated}.`;
+if (DATA.repo_url) {
+  document.getElementById("repo-link").innerHTML =
+    `Code and method: <a href="${esc(DATA.repo_url)}" target="_blank" rel="noopener">GitHub</a>.`;
+}
+if (!document.querySelector("#credit img").getAttribute("src")) document.getElementById("credit").hidden = true;
 
 function segmented(el, items, key) {
   el.innerHTML = "";

@@ -30,6 +30,9 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
   keeps foot/side; `wpe similar --with-foot` switches. Keep both in sync when changing models
 - `node scripts/viz_probe.mjs "<file url>#view=pca3" rotate` – headless interaction check of the
   visualisation (no exceptions, rotating must not change the selection)
+- `make publish-viz` – build the map and run `viz.check_publishable` (dry run);
+  `make publish-viz PUSH=1` force-pushes it to the `gh-pages` branch (GitHub Pages). Publishing
+  is the user's call: never push without being asked
 - `make profile` – torch.profiler trace of a few training steps
 
 ## Conventions
@@ -46,7 +49,9 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
   Mixed precision comes from `train.mixed_precision` (`auto` = bf16 on capable CUDA).
 - **Training loop**: no `.item()`/`.cpu()` per step; sync only at log intervals.
 - **Data**: `data/` is gitignored. StatsBomb's licence forbids redistributing the data:
-  never commit raw/processed data or publish it. Splits are by match and stored by id.
+  never commit raw/processed data or publish it. Only the player map is public (aggregated
+  analysis, checked by `viz.check_publishable`); new payload fields must be added to its
+  allow-lists deliberately. The export (embeddings) and `outputs/` stay local. Splits are by match and stored by id.
 - **Stable ids**: `player_id` is StatsBomb's player id; keep it as the join key for exports.
 - **Secrets**: never commit `.env`, W&B keys or credentials.
 - **Evaluation**: every embedding method goes through `evaluate.evaluate_embeddings` (gallery =
@@ -58,4 +63,5 @@ beartype · accelerate · torch.profiler · W&B · pytest · GitHub Actions.
 - **W&B**: credentials live in `.env` (gitignored, loaded by the CLI); without a key runs log
   offline (`wandb sync wandb/`). Tests force `WANDB_MODE=disabled`.
 - Tests: mark network/long tests `slow`, GPU tests `gpu`.
-- Attribution: any published plot/README must credit StatsBomb **with their logo** (licence §1.4).
+- Attribution: any published plot/README must credit StatsBomb **with their logo** (licence §1.4):
+  `imgs/statsbomb-logo.png` (`viz.logo`, inlined into the map).
